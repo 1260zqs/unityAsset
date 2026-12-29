@@ -92,6 +92,8 @@ public:
     [[nodiscard]] std::wstring FormatObjectsFolder(uint32_t bundleId, uint32_t fileIndex) const;
     [[nodiscard]] std::wstring FormatObject(uint32_t bundleId, uint32_t fileIndex,
                                             uint32_t objectIndex) const;
+    [[nodiscard]] std::wstring FormatObjectFields(uint32_t bundleId, uint32_t fileIndex,
+                                                  uint32_t objectIndex) const;
     [[nodiscard]] std::wstring FormatObjectHex(uint32_t bundleId, uint32_t fileIndex,
                                                uint32_t objectIndex,
                                                size_t maxBytes) const;
