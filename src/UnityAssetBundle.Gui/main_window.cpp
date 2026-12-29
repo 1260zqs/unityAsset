@@ -497,8 +497,18 @@ void MainWindow::PopulateChildren(const TreeItemData& data, HTREEITEM parent) {
 
             item.kind = ItemKind::ObjectsFolder;
             item.index = 0;
-            AddTreeItem(parent, TVI_LAST, L"Objects (" + std::to_wstring(info.object_count) + L")",
-                        item, info.object_count > 0);
+            uint32_t unresolved = 0;
+            for (const ExternalRef& ref : workspace_.GetExternals()) {
+                if (ref.bundleId == data.bundleId && ref.fileIndex == data.fileIndex && !ref.resolved) {
+                    ++unresolved;
+                }
+            }
+            std::wstring objectsLabel = L"Objects (" + std::to_wstring(info.object_count) + L")";
+            if (unresolved != 0) {
+                objectsLabel += L"  [! " + std::to_wstring(unresolved) +
+                                L" dependencies not loaded]";
+            }
+            AddTreeItem(parent, TVI_LAST, objectsLabel, item, info.object_count > 0);
             break;
         }
         case ItemKind::ExternalsFolder: {
