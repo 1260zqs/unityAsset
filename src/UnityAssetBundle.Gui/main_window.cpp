@@ -264,6 +264,7 @@ bool MainWindow::CreateControls() {
     for (HWND control : uiControls) {
         SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_), TRUE);
     }
+    SendMessageW(hSearch_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Filter current view..."));
     const WPARAM monoFont = reinterpret_cast<WPARAM>(monoFont_ != nullptr ? monoFont_ : uiFont_);
     SendMessageW(hSearch_, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_), TRUE);
     SendMessageW(hEdit_, WM_SETFONT, monoFont, TRUE);
@@ -336,7 +337,8 @@ void MainWindow::LayoutControls() {
     const int available = std::max(0, static_cast<int>(client.right) - margin * 2 - splitter * 2);
     const int maxTree = std::max(minTree, available - minCenter - minInspector);
     splitterWidth_ = std::max(minTree, std::min(splitterWidth_ == 0 ? Scale(245) : splitterWidth_, maxTree));
-    inspectorWidth_ = std::max(minInspector, std::min(inspectorWidth_, available - splitterWidth_ - minCenter));
+    const int maxInspector = std::max(minInspector, available - splitterWidth_ - minCenter);
+    inspectorWidth_ = std::max(minInspector, std::min(inspectorWidth_, maxInspector));
 
     treeRect_ = {margin, top, margin + splitterWidth_, bottom};
     leftSplitterRect_ = {treeRect_.right, top, treeRect_.right + splitter, bottom};
@@ -893,9 +895,11 @@ void MainWindow::BuildContentRows(const TreeItemData& data) {
             if (bundle != nullptr) {
                 ua_serialized_file_info info = {};
                 if (ua_bundle_get_serialized_file(bundle->context, data.fileIndex, &info) == UA_STATUS_OK) {
-                    const uint32_t unresolved = UnresolvedTextForFile(data.bundleId, data.fileIndex).empty()
-                        ? 0u : static_cast<uint32_t>(std::wcstoul(
-                            UnresolvedTextForFile(data.bundleId, data.fileIndex).c_str(), nullptr, 10));
+                    uint32_t unresolved = 0;
+                    for (const ExternalRef& external : workspace_.GetExternals()) {
+                        if (external.bundleId == data.bundleId && external.fileIndex == data.fileIndex &&
+                            !external.resolved) ++unresolved;
+                    }
                     const std::wstring dependencyState = unresolved != 0
                         ? L"[!] " + std::to_wstring(unresolved) + L" unresolved externals | "
                         : L"";
