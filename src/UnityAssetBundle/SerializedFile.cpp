@@ -1272,6 +1272,23 @@ Buffer SerializedFile::EncodeObject(const ObjectData& object) const {
     return writer.bytes;
 }
 
+std::vector<const TypeTreeNode*> SerializedFile::FlattenTypeNodes(uint32_t typeIndex) const {
+    std::vector<const TypeTreeNode*> result;
+    if (typeIndex >= types_.size()) {
+        return result;
+    }
+    std::function<void(const TypeTreeNode&)> visit = [&](const TypeTreeNode& node) {
+        result.push_back(&node);
+        for (const TypeTreeNode& child : node.children) {
+            visit(child);
+        }
+    };
+    for (const TypeTreeNode& root : types_[typeIndex].roots) {
+        visit(root);
+    }
+    return result;
+}
+
 SerializedFile::ObjectData* SerializedFile::FindObject(int64_t pathID) {
     for (ObjectData& object : objects_) {
         if (object.info.pathID == pathID) {

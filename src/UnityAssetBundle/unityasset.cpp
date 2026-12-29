@@ -445,6 +445,112 @@ UA_API ua_status ua_bundle_get_serialized_file(const ua_context* context, uint32
         info.object_count = file.GetObjectCount();
         info.data_offset = file.GetDataOffset();
         info.file_size = file.GetFileSize();
+        info.metadata_size = file.GetMetadataSize();
+        info.target_platform = file.GetTargetPlatform();
+        info.enable_type_tree = file.IsTypeTreeEnabled() ? 1u : 0u;
+        info.metadata_big_endian = file.IsMetadataBigEndian() ? 1u : 0u;
+        info.script_count = static_cast<uint32_t>(file.GetScripts().size());
+        info.external_count = static_cast<uint32_t>(file.GetExternals().size());
+        info.ref_type_count = static_cast<uint32_t>(file.GetRefTypes().size());
+        *out_info = info;
+        return UA_STATUS_OK;
+    });
+}
+
+UA_API ua_status ua_serialized_file_get_external(const ua_context* context, uint32_t file_index,
+                                                 uint32_t external_index,
+                                                 ua_external_info* out_info) {
+    if (context == nullptr || out_info == nullptr) {
+        return UA_STATUS_INVALID_ARGUMENT;
+    }
+    ua_context* mutable_context = const_cast<ua_context*>(context);
+    clear_error(mutable_context);
+    if (require_bundle(mutable_context) == nullptr) {
+        return UA_STATUS_INVALID_ARGUMENT;
+    }
+
+    return guard(mutable_context, [&]() -> ua_status {
+        const unityasset::SerializedFile& file = context->bundle->GetSerializedFile(file_index);
+        const auto& externals = file.GetExternals();
+        if (external_index >= externals.size()) {
+            unityasset::ThrowInvalidArgumentError(
+                "external index " + std::to_string(external_index) +
+                " is out of range (external count " + std::to_string(externals.size()) + ")");
+        }
+        const unityasset::SerializedFile::FileIdentifier& entry = externals[external_index];
+        ua_external_info info = {};
+        info.path = entry.path.c_str();
+        info.temp_empty = entry.tempEmpty.c_str();
+        std::memcpy(info.guid, entry.guid.data(), sizeof(info.guid));
+        info.type = entry.type;
+        info.file_id = external_index + 1;
+        *out_info = info;
+        return UA_STATUS_OK;
+    });
+}
+
+UA_API ua_status ua_serialized_file_get_type(const ua_context* context, uint32_t file_index,
+                                             uint32_t type_index, ua_type_info* out_info) {
+    if (context == nullptr || out_info == nullptr) {
+        return UA_STATUS_INVALID_ARGUMENT;
+    }
+    ua_context* mutable_context = const_cast<ua_context*>(context);
+    clear_error(mutable_context);
+    if (require_bundle(mutable_context) == nullptr) {
+        return UA_STATUS_INVALID_ARGUMENT;
+    }
+
+    return guard(mutable_context, [&]() -> ua_status {
+        const unityasset::SerializedFile& file = context->bundle->GetSerializedFile(file_index);
+        const auto& types = file.GetTypes();
+        if (type_index >= types.size()) {
+            unityasset::ThrowInvalidArgumentError(
+                "type index " + std::to_string(type_index) + " is out of range (type count " +
+                std::to_string(types.size()) + ")");
+        }
+        const unityasset::SerializedFile::SerializedType& type = types[type_index];
+        ua_type_info info = {};
+        info.class_id = type.classID;
+        info.class_name = type.className.c_str();
+        info.script_type_index = type.scriptTypeIndex;
+        info.is_stripped = type.isStrippedType;
+        info.node_count = static_cast<uint32_t>(file.FlattenTypeNodes(type_index).size());
+        std::memcpy(info.old_type_hash, type.oldTypeHash.data(), sizeof(info.old_type_hash));
+        *out_info = info;
+        return UA_STATUS_OK;
+    });
+}
+
+UA_API ua_status ua_serialized_file_get_type_node(const ua_context* context, uint32_t file_index,
+                                                  uint32_t type_index, uint32_t node_index,
+                                                  ua_type_node_info* out_info) {
+    if (context == nullptr || out_info == nullptr) {
+        return UA_STATUS_INVALID_ARGUMENT;
+    }
+    ua_context* mutable_context = const_cast<ua_context*>(context);
+    clear_error(mutable_context);
+    if (require_bundle(mutable_context) == nullptr) {
+        return UA_STATUS_INVALID_ARGUMENT;
+    }
+
+    return guard(mutable_context, [&]() -> ua_status {
+        const unityasset::SerializedFile& file = context->bundle->GetSerializedFile(file_index);
+        const auto nodes = file.FlattenTypeNodes(type_index);
+        if (node_index >= nodes.size()) {
+            unityasset::ThrowInvalidArgumentError(
+                "TypeTree node index " + std::to_string(node_index) +
+                " is out of range (node count " + std::to_string(nodes.size()) + ")");
+        }
+        const unityasset::TypeTreeNode& node = *nodes[node_index];
+        ua_type_node_info info = {};
+        info.level = node.level;
+        info.type_name = node.type.c_str();
+        info.name = node.name.c_str();
+        info.byte_size = node.byteSize;
+        info.type_flags = node.typeFlags;
+        info.meta_flag = node.metaFlag;
+        info.version = node.version;
+        info.index = node.index;
         *out_info = info;
         return UA_STATUS_OK;
     });
@@ -575,6 +681,41 @@ UA_API ua_status ua_object_set_field(const ua_context* context, uint32_t file_in
         unityasset::SerializedFile::ObjectData* object =
             context->bundle->FindObject(file_index, path_id);
         file.SetField(*object, utf8_field_path, utf8_value);
+        return UA_STATUS_OK;
+    });
+}
+
+UA_API ua_status ua_object_read_raw(const ua_context* context, uint32_t file_index,
+                                    int64_t path_id, void** out_data, size_t* out_size) {
+    if (out_data != nullptr) {
+        *out_data = nullptr;
+    }
+    if (out_size != nullptr) {
+        *out_size = 0;
+    }
+    if (context == nullptr || out_data == nullptr || out_size == nullptr) {
+        return UA_STATUS_INVALID_ARGUMENT;
+    }
+    ua_context* mutable_context = const_cast<ua_context*>(context);
+    clear_error(mutable_context);
+    if (require_bundle(mutable_context) == nullptr) {
+        return UA_STATUS_INVALID_ARGUMENT;
+    }
+
+    return guard(mutable_context, [&]() -> ua_status {
+        const unityasset::SerializedFile::ObjectData* object =
+            context->bundle->FindObject(file_index, path_id);
+        const size_t size = object->bytes.Size();
+        void* data = nullptr;
+        if (size != 0) {
+            data = std::malloc(size);
+            if (data == nullptr) {
+                throw std::bad_alloc();
+            }
+            std::memcpy(data, object->bytes.Data(), size);
+        }
+        *out_data = data;
+        *out_size = size;
         return UA_STATUS_OK;
     });
 }

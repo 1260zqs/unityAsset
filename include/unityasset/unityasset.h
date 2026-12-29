@@ -1,6 +1,7 @@
 #ifndef UNITYASSET_UNITYASSET_H
 #define UNITYASSET_UNITYASSET_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -17,7 +18,7 @@ extern "C" {
 #define UA_API
 #endif
 
-#define UA_VERSION_STRING "0.3.0-dev"
+#define UA_VERSION_STRING "0.4.0-dev"
 
 /* Status codes returned by all fallible C API functions. */
 typedef enum ua_status {
@@ -94,7 +95,45 @@ typedef struct ua_serialized_file_info {
     uint32_t object_count;
     uint64_t data_offset;
     uint64_t file_size;
+    uint64_t metadata_size;
+    uint32_t target_platform;
+    uint32_t enable_type_tree;
+    uint32_t metadata_big_endian;
+    uint32_t script_count;
+    uint32_t external_count;
+    uint32_t ref_type_count;
 } ua_serialized_file_info;
+
+/* One FileIdentifier from SerializedFile::externals_. */
+typedef struct ua_external_info {
+    const char* path;
+    const char* temp_empty;
+    uint8_t guid[16];
+    int32_t type;
+    uint32_t file_id; /* PPtr.m_FileID value: external index + 1 */
+} ua_external_info;
+
+/* One entry of a SerializedFile type table. */
+typedef struct ua_type_info {
+    int32_t class_id;
+    const char* class_name;
+    int32_t script_type_index;
+    uint32_t is_stripped;
+    uint32_t node_count;
+    uint8_t old_type_hash[16];
+} ua_type_info;
+
+/* One flattened TypeTree node in pre-order. Strings are context-owned. */
+typedef struct ua_type_node_info {
+    uint32_t level;
+    const char* type_name;
+    const char* name;
+    uint32_t byte_size;
+    uint32_t type_flags;
+    uint32_t meta_flag;
+    uint32_t version;
+    uint32_t index;
+} ua_type_node_info;
 
 /* Object metadata (SerializedFile::ObjectInfo plus class/status fields). */
 typedef struct ua_object_info {
@@ -181,6 +220,23 @@ UA_API ua_status ua_serialized_file_get_object(const ua_context* context, uint32
                                                uint32_t object_index,
                                                ua_object_info* out_info);
 
+/* Returns one external FileIdentifier entry by index (file_id = index + 1). */
+UA_API ua_status ua_serialized_file_get_external(const ua_context* context, uint32_t file_index,
+                                                 uint32_t external_index,
+                                                 ua_external_info* out_info);
+
+/* Returns type metadata for a SerializedFile type-table entry. */
+UA_API ua_status ua_serialized_file_get_type(const ua_context* context, uint32_t file_index,
+                                             uint32_t type_index, ua_type_info* out_info);
+
+/*
+ * Returns one TypeTree node of a type, flattened in pre-order (root first,
+ * children immediately after their parent). Strings are context-owned.
+ */
+UA_API ua_status ua_serialized_file_get_type_node(const ua_context* context, uint32_t file_index,
+                                                  uint32_t type_index, uint32_t node_index,
+                                                  ua_type_node_info* out_info);
+
 /*
  * Reads a field by path, e.g. "m_Name" or "m_Container[0].first". Strings are
  * returned as plain text; non-scalar values are returned as a compact
@@ -207,7 +263,15 @@ UA_API ua_status ua_object_set_field(const ua_context* context, uint32_t file_in
                                      int64_t path_id, const char* utf8_field_path,
                                      const char* utf8_value);
 
-/* Releases memory returned through out_utf8 parameters. NULL is accepted. */
+/*
+ * Copies an object's raw serialized bytes into a malloc-allocated buffer.
+ * Release *out_data with ua_free(). For a zero-byte object *out_data may be
+ * NULL and *out_size is 0.
+ */
+UA_API ua_status ua_object_read_raw(const ua_context* context, uint32_t file_index,
+                                    int64_t path_id, void** out_data, size_t* out_size);
+
+/* Releases memory returned by this API (out_utf8, ua_object_read_raw). */
 UA_API void ua_free(void* memory);
 
 #ifdef __cplusplus

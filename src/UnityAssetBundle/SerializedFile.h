@@ -114,6 +114,15 @@ public:
     [[nodiscard]] uint32_t GetTypeCount() const noexcept {
         return static_cast<uint32_t>(types_.size());
     }
+    [[nodiscard]] const std::vector<SerializedType>& GetRefTypes() const noexcept {
+        return refTypes_;
+    }
+    [[nodiscard]] const std::vector<LocalScript>& GetScripts() const noexcept { return scripts_; }
+    [[nodiscard]] const std::vector<FileIdentifier>& GetExternals() const noexcept {
+        return externals_;
+    }
+    // Pre-order flattening of one type's TypeTree (including reference types).
+    [[nodiscard]] std::vector<const TypeTreeNode*> FlattenTypeNodes(uint32_t typeIndex) const;
     [[nodiscard]] const std::vector<ObjectData>& GetObjects() const noexcept { return objects_; }
     [[nodiscard]] uint32_t GetObjectCount() const noexcept {
         return static_cast<uint32_t>(objects_.size());

@@ -1,0 +1,1222 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include "main_window.h"
+
+#include <CommDlg.h>
+#include <Shellapi.h>
+#include <Windows.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <sstream>
+#include <utility>
+
+namespace uagui {
+
+namespace {
+
+constexpr UINT kMsgOpenInitial = WM_APP + 1;
+
+constexpr int kIdBtnOpen = 1001;
+constexpr int kIdBtnReload = 1002;
+constexpr int kIdBtnCollapse = 1003;
+constexpr int kIdTree = 1101;
+constexpr int kIdTabs = 1102;
+constexpr int kIdEdit = 1103;
+constexpr int kIdHexEdit = 1105;
+constexpr int kIdStatus = 1104;
+
+constexpr int kMenuFileOpen = 2001;
+constexpr int kMenuFileCloseSelected = 2002;
+constexpr int kMenuFileCloseAll = 2003;
+constexpr int kMenuFileExit = 2004;
+constexpr int kMenuViewReload = 2011;
+constexpr int kMenuViewCollapse = 2012;
+constexpr int kMenuHelpAbout = 2021;
+
+constexpr WPARAM kEditTextLimit = 8u * 1024u * 1024u;
+constexpr size_t kHexDumpLimit = 4096;
+
+const wchar_t kHintFields[] = L"Select an Object in the tree to view its decoded fields.";
+const wchar_t kHintTypeTree[] = L"Select a Type or Object in the tree to view its TypeTree.";
+const wchar_t kHintHex[] = L"Select an Object in the tree to view its raw bytes.";
+
+int MouseX(LPARAM lParam) noexcept {
+    return static_cast<int>(static_cast<short>(LOWORD(lParam)));
+}
+
+int MouseY(LPARAM lParam) noexcept {
+    return static_cast<int>(static_cast<short>(HIWORD(lParam)));
+}
+
+std::wstring BaseName(const std::wstring& path) {
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+LPARAM TreeItemParam(HWND tree, HTREEITEM item) {
+    if (tree == nullptr || item == nullptr) {
+        return 0;
+    }
+    TVITEMW info = {};
+    info.mask = TVIF_PARAM;
+    info.hItem = item;
+    if (TreeView_GetItem(tree, &info) == FALSE) {
+        return 0;
+    }
+    return info.lParam;
+}
+
+}  // namespace
+
+MainWindow::MainWindow(std::vector<std::wstring> initialPaths)
+    : initialPaths_(std::move(initialPaths)) {}
+
+MainWindow::~MainWindow() {
+    if (accelerator_ != nullptr) {
+        DestroyAcceleratorTable(accelerator_);
+        accelerator_ = nullptr;
+    }
+    if (menu_ != nullptr) {
+        DestroyMenu(menu_);
+        menu_ = nullptr;
+    }
+    if (monoFont_ != nullptr) {
+        DeleteObject(monoFont_);
+        monoFont_ = nullptr;
+    }
+    if (uiFont_ != nullptr) {
+        DeleteObject(uiFont_);
+        uiFont_ = nullptr;
+    }
+}
+
+int MainWindow::Scale(int value) const noexcept {
+    return MulDiv(value, dpi_, 96);
+}
+
+void MainWindow::CreateFonts() {
+    HDC screen = GetDC(nullptr);
+    dpi_ = screen != nullptr ? GetDeviceCaps(screen, LOGPIXELSX) : 96;
+    if (screen != nullptr) {
+        ReleaseDC(nullptr, screen);
+    }
+    if (dpi_ < 96) {
+        dpi_ = 96;
+    }
+
+    uiFont_ = CreateFontW(-MulDiv(9, dpi_, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                          DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                          CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    if (uiFont_ == nullptr) {
+        uiFont_ = reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    }
+    monoFont_ = CreateFontW(-MulDiv(9, dpi_, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                            CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    if (monoFont_ == nullptr) {
+        monoFont_ = uiFont_;
+    }
+}
+
+void MainWindow::CreateMenuAndAccelerators() {
+    menu_ = CreateMenu();
+    HMENU fileMenu = CreatePopupMenu();
+    AppendMenuW(fileMenu, MF_STRING, kMenuFileOpen, L"&Open Bundles...\tCtrl+O");
+    AppendMenuW(fileMenu, MF_STRING, kMenuFileCloseSelected, L"&Close Selected Bundle");
+    AppendMenuW(fileMenu, MF_STRING, kMenuFileCloseAll, L"Close &All Bundles");
+    AppendMenuW(fileMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(fileMenu, MF_STRING, kMenuFileExit, L"E&xit");
+
+    HMENU viewMenu = CreatePopupMenu();
+    AppendMenuW(viewMenu, MF_STRING, kMenuViewReload, L"&Reload All Bundles\tF5");
+    AppendMenuW(viewMenu, MF_STRING, kMenuViewCollapse, L"C&ollapse All");
+
+    HMENU helpMenu = CreatePopupMenu();
+    AppendMenuW(helpMenu, MF_STRING, kMenuHelpAbout, L"&About UnityAssetBundle Viewer");
+
+    AppendMenuW(menu_, MF_POPUP, reinterpret_cast<UINT_PTR>(fileMenu), L"&File");
+    AppendMenuW(menu_, MF_POPUP, reinterpret_cast<UINT_PTR>(viewMenu), L"&View");
+    AppendMenuW(menu_, MF_POPUP, reinterpret_cast<UINT_PTR>(helpMenu), L"&Help");
+    SetMenu(hwnd_, menu_);
+
+    ACCEL entries[2] = {};
+    entries[0].fVirt = FVIRTKEY | FCONTROL;
+    entries[0].key = 'O';
+    entries[0].cmd = kMenuFileOpen;
+    entries[1].fVirt = FVIRTKEY;
+    entries[1].key = VK_F5;
+    entries[1].cmd = kMenuViewReload;
+    accelerator_ = CreateAcceleratorTableW(entries, 2);
+}
+
+bool MainWindow::CreateControls() {
+    HINSTANCE instance = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hwnd_, GWLP_HINSTANCE));
+
+    hBtnOpen_ = CreateWindowExW(0, L"BUTTON", L"Open Bundles...",
+                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0,
+                                hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnOpen)),
+                                instance, nullptr);
+    hBtnReload_ = CreateWindowExW(0, L"BUTTON", L"Reload All",
+                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0,
+                                  hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnReload)),
+                                  instance, nullptr);
+    hBtnCollapse_ = CreateWindowExW(0, L"BUTTON", L"Collapse All",
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0,
+                                    hwnd_,
+                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdBtnCollapse)),
+                                    instance, nullptr);
+
+    hTree_ = CreateWindowExW(
+        0, WC_TREEVIEWW, L"",
+        WS_CHILD | WS_VISIBLE | WS_BORDER | TVS_HASLINES | TVS_LINESATROOT | TVS_HASBUTTONS |
+            TVS_SHOWSELALWAYS | TVS_DISABLEDRAGDROP,
+        0, 0, 0, 0, hwnd_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTree)), instance, nullptr);
+    if (hTree_ != nullptr) {
+        TreeView_SetExtendedStyle(hTree_, TVS_EX_DOUBLEBUFFER, TVS_EX_DOUBLEBUFFER);
+    }
+
+    hTabs_ = CreateWindowExW(0, WC_TABCONTROLW, L"",
+                             WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_TABS, 0, 0, 0, 0, hwnd_,
+                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdTabs)), instance,
+                             nullptr);
+    if (hTabs_ != nullptr) {
+        const wchar_t* labels[4] = {L"Details", L"Fields", L"TypeTree", L"Hex"};
+        for (int i = 0; i < 4; ++i) {
+            TCITEMW item = {};
+            item.mask = TCIF_TEXT;
+            item.pszText = const_cast<wchar_t*>(labels[i]);
+            TabCtrl_InsertItem(hTabs_, i, &item);
+        }
+        TabCtrl_SetCurSel(hTabs_, 0);
+    }
+
+    hEdit_ = CreateWindowExW(
+        WS_EX_CLIENTEDGE, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
+            ES_NOHIDESEL,
+        0, 0, 0, 0, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdEdit)), instance,
+        nullptr);
+    if (hEdit_ != nullptr) {
+        SendMessageW(hEdit_, EM_SETLIMITTEXT, kEditTextLimit, 0);
+        SendMessageW(hEdit_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(4, 4));
+    }
+
+    // Hex keeps long lines on one row with horizontal scrolling; the other
+    // tabs word-wrap so long paths and fields stay inside the pane.
+    hHexEdit_ = CreateWindowExW(
+        WS_EX_CLIENTEDGE, L"EDIT", L"",
+        WS_CHILD | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL |
+            ES_AUTOHSCROLL | ES_NOHIDESEL,
+        0, 0, 0, 0, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdHexEdit)), instance,
+        nullptr);
+    if (hHexEdit_ != nullptr) {
+        SendMessageW(hHexEdit_, EM_SETLIMITTEXT, kEditTextLimit, 0);
+        SendMessageW(hHexEdit_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(4, 4));
+    }
+
+    hStatus_ = CreateWindowExW(0, STATUSCLASSNAMEW, L"", WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP, 0,
+                               0, 0, 0, hwnd_,
+                               reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdStatus)), instance,
+                               nullptr);
+
+    if (hBtnOpen_ == nullptr || hBtnReload_ == nullptr || hBtnCollapse_ == nullptr ||
+        hTree_ == nullptr || hTabs_ == nullptr || hEdit_ == nullptr || hHexEdit_ == nullptr ||
+        hStatus_ == nullptr) {
+        return false;
+    }
+
+    HWND uiControls[] = {hBtnOpen_, hBtnReload_, hBtnCollapse_, hTree_, hTabs_, hStatus_};
+    for (HWND control : uiControls) {
+        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_), TRUE);
+    }
+    const WPARAM monoFont = reinterpret_cast<WPARAM>(monoFont_ != nullptr ? monoFont_ : uiFont_);
+    SendMessageW(hEdit_, WM_SETFONT, monoFont, TRUE);
+    SendMessageW(hHexEdit_, WM_SETFONT, monoFont, TRUE);
+    DragAcceptFiles(hwnd_, TRUE);
+    return true;
+}
+
+bool MainWindow::Initialize() {
+    CreateFonts();
+    CreateMenuAndAccelerators();
+    if (!CreateControls()) {
+        return false;
+    }
+    splitterWidth_ = Scale(460);
+    LayoutControls();
+
+    detailsText_ =
+        L"UnityAssetBundle Viewer\n\n"
+        L"Open one or more .unity3d AssetBundles (Ctrl+O, drag-and-drop, or command line).\n"
+        L"Each bundle is expanded into SerializedFiles -> Externals / Types / Objects.\n"
+        L"Externals that reference a loaded CAB are resolved; unresolved externals can be\n"
+        L"located with a double-click. Select an Object to inspect Fields / TypeTree / Hex.\n";
+    fieldsText_ = kHintFields;
+    typeTreeText_ = kHintTypeTree;
+    hexText_ = kHintHex;
+    ShowActiveTabContent();
+    UpdateTitleAndStatus();
+
+    if (!initialPaths_.empty() && !initialOpenPosted_) {
+        initialOpenPosted_ = true;
+        PostMessageW(hwnd_, kMsgOpenInitial, 0, 0);
+    }
+    return true;
+}
+
+void MainWindow::LayoutControls() {
+    if (hwnd_ == nullptr) {
+        return;
+    }
+    RECT client = {};
+    GetClientRect(hwnd_, &client);
+    if (hStatus_ != nullptr) {
+        SendMessageW(hStatus_, WM_SIZE, 0, 0);
+    }
+    RECT statusRect = {};
+    int statusHeight = 0;
+    if (hStatus_ != nullptr) {
+        GetWindowRect(hStatus_, &statusRect);
+        statusHeight = statusRect.bottom - statusRect.top;
+    }
+
+    const int margin = Scale(6);
+    const int toolbarHeight = Scale(34);
+    const int gap = Scale(6);
+    const int top = toolbarHeight + Scale(2);
+    const int bottom = std::max(top, static_cast<int>(client.bottom) - statusHeight);
+
+    int bx = margin;
+    const int by = Scale(4);
+    const int bh = Scale(26);
+    MoveWindow(hBtnOpen_, bx, by, Scale(126), bh, TRUE);
+    bx += Scale(132);
+    MoveWindow(hBtnReload_, bx, by, Scale(104), bh, TRUE);
+    bx += Scale(110);
+    MoveWindow(hBtnCollapse_, bx, by, Scale(114), bh, TRUE);
+
+    const int minLeft = Scale(210);
+    const int minRight = Scale(380);
+    int maxSplitter = static_cast<int>(client.right) - margin * 2 - gap - minRight;
+    if (maxSplitter < minLeft) {
+        maxSplitter = minLeft;
+    }
+    splitterWidth_ = std::max(minLeft, std::min(splitterWidth_, maxSplitter));
+
+    treeRect_.left = margin;
+    treeRect_.top = top;
+    treeRect_.right = margin + splitterWidth_;
+    treeRect_.bottom = bottom;
+
+    splitterRect_.left = treeRect_.right;
+    splitterRect_.top = top;
+    splitterRect_.right = splitterRect_.left + gap;
+    splitterRect_.bottom = bottom;
+
+    tabsRect_.left = splitterRect_.right;
+    tabsRect_.top = top;
+    tabsRect_.right = std::max(static_cast<int>(tabsRect_.left),
+                               static_cast<int>(client.right) - margin);
+    tabsRect_.bottom = bottom;
+
+    if (hTree_ != nullptr) {
+        MoveWindow(hTree_, treeRect_.left, treeRect_.top, treeRect_.right - treeRect_.left,
+                   std::max(0L, treeRect_.bottom - treeRect_.top), TRUE);
+    }
+    if (hTabs_ != nullptr) {
+        MoveWindow(hTabs_, tabsRect_.left, tabsRect_.top, tabsRect_.right - tabsRect_.left,
+                   std::max(0L, tabsRect_.bottom - tabsRect_.top), TRUE);
+    }
+    if (hTabs_ != nullptr && hEdit_ != nullptr && hHexEdit_ != nullptr) {
+        RECT editRect = {0, 0, tabsRect_.right - tabsRect_.left, tabsRect_.bottom - tabsRect_.top};
+        TabCtrl_AdjustRect(hTabs_, FALSE, &editRect);
+        const int editX = tabsRect_.left + editRect.left;
+        const int editY = tabsRect_.top + editRect.top;
+        const int editW = std::max(0L, editRect.right - editRect.left);
+        const int editH = std::max(0L, editRect.bottom - editRect.top);
+        MoveWindow(hEdit_, editX, editY, editW, editH, TRUE);
+        MoveWindow(hHexEdit_, editX, editY, editW, editH, TRUE);
+    }
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void MainWindow::AddPlaceholder(HTREEITEM parent) {
+    TVINSERTSTRUCTW tvi = {};
+    wchar_t emptyText[] = L"";
+    tvi.hParent = parent;
+    tvi.hInsertAfter = TVI_LAST;
+    tvi.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
+    tvi.item.pszText = emptyText;
+    tvi.item.lParam = 0;
+    tvi.item.cChildren = 0;
+    TreeView_InsertItem(hTree_, &tvi);
+}
+
+uint32_t MainWindow::AddTreeItem(HTREEITEM parent, HTREEITEM insertAfter, const std::wstring& text,
+                                 const TreeItemData& data, bool hasChildren) {
+    TreeItemData stored = data;
+    stored.handle = nullptr;
+    stored.childrenLoaded = false;
+    treeItems_.push_back(stored);
+    const uint32_t index = static_cast<uint32_t>(treeItems_.size() - 1);
+
+    std::wstring label = text;
+    TVINSERTSTRUCTW tvi = {};
+    tvi.hParent = parent;
+    tvi.hInsertAfter = insertAfter;
+    tvi.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
+    tvi.item.pszText = label.data();
+    tvi.item.cchTextMax = static_cast<int>(label.size());
+    tvi.item.lParam = static_cast<LPARAM>(index + 1);
+    tvi.item.cChildren = hasChildren ? 1 : 0;
+
+    const HTREEITEM handle = TreeView_InsertItem(hTree_, &tvi);
+    if (handle == nullptr) {
+        treeItems_.pop_back();
+        return UINT32_MAX;
+    }
+    treeItems_[index].handle = handle;
+    if (hasChildren) {
+        AddPlaceholder(handle);
+    }
+    return index;
+}
+
+uint32_t MainWindow::UnresolvedCountForBundle(uint32_t bundleId) const {
+    uint32_t count = 0;
+    for (const ExternalRef& ref : workspace_.GetExternals()) {
+        if (ref.bundleId == bundleId && !ref.resolved) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::wstring MainWindow::UnresolvedTextForFile(uint32_t bundleId, uint32_t fileIndex) const {
+    uint32_t count = 0;
+    for (const ExternalRef& ref : workspace_.GetExternals()) {
+        if (ref.bundleId == bundleId && ref.fileIndex == fileIndex && !ref.resolved) {
+            ++count;
+        }
+    }
+    return std::to_wstring(count);
+}
+
+void MainWindow::PopulateChildren(const TreeItemData& data, HTREEITEM parent) {
+    const std::vector<LoadedBundle*>& bundles = workspace_.GetBundles();
+
+    switch (data.kind) {
+        case ItemKind::Workspace: {
+            for (const LoadedBundle* bundle : bundles) {
+                TreeItemData item;
+                item.kind = ItemKind::Bundle;
+                item.bundleId = bundle->id;
+                std::wostringstream label;
+                label << BaseName(bundle->path) << L"  (SF=" << bundle->serializedFileCount
+                      << L", objects=" << bundle->objectCount << L", ext=" << bundle->externalCount
+                      << L", unresolved=" << UnresolvedCountForBundle(bundle->id) << L")";
+                AddTreeItem(parent, TVI_LAST, label.str(), item, true);
+            }
+            const uint32_t unresolved = workspace_.UnresolvedExternalCount();
+            if (unresolved > 0) {
+                TreeItemData item;
+                item.kind = ItemKind::UnresolvedFolder;
+                std::wostringstream label;
+                label << L"Unresolved Externals (" << unresolved << L")";
+                AddTreeItem(parent, TVI_LAST, label.str(), item, true);
+            }
+            break;
+        }
+        case ItemKind::Bundle: {
+            const LoadedBundle* bundle = workspace_.FindBundle(data.bundleId);
+            if (bundle == nullptr) {
+                break;
+            }
+            TreeItemData item;
+            item.kind = ItemKind::SerializedFilesFolder;
+            item.bundleId = bundle->id;
+            std::wostringstream label;
+            label << L"SerializedFiles (" << bundle->serializedFileCount << L")";
+            AddTreeItem(parent, TVI_LAST, label.str(), item, bundle->serializedFileCount > 0);
+            break;
+        }
+        case ItemKind::SerializedFilesFolder: {
+            const LoadedBundle* bundle = workspace_.FindBundle(data.bundleId);
+            if (bundle == nullptr) {
+                break;
+            }
+            for (uint32_t fileIndex = 0; fileIndex < bundle->serializedFileCount; ++fileIndex) {
+                ua_serialized_file_info info = {};
+                if (ua_bundle_get_serialized_file(bundle->context, fileIndex, &info) != UA_STATUS_OK) {
+                    continue;
+                }
+                TreeItemData item;
+                item.kind = ItemKind::SerializedFile;
+                item.bundleId = bundle->id;
+                item.fileIndex = fileIndex;
+                std::wostringstream label;
+                label << L"[" << fileIndex << L"] " << Utf8ToWide(info.node_path)
+                      << L"  (types=" << info.type_count << L", objects=" << info.object_count
+                      << L", externals=" << info.external_count
+                      << L", unresolved=" << UnresolvedTextForFile(bundle->id, fileIndex) << L")";
+                AddTreeItem(parent, TVI_LAST, label.str(), item, true);
+            }
+            break;
+        }
+        case ItemKind::SerializedFile: {
+            ua_context* context = workspace_.FindBundle(data.bundleId) != nullptr
+                                      ? workspace_.FindBundle(data.bundleId)->context
+                                      : nullptr;
+            if (context == nullptr) {
+                break;
+            }
+            ua_serialized_file_info info = {};
+            if (ua_bundle_get_serialized_file(context, data.fileIndex, &info) != UA_STATUS_OK) {
+                break;
+            }
+            TreeItemData item;
+            item.bundleId = data.bundleId;
+            item.fileIndex = data.fileIndex;
+
+            item.kind = ItemKind::ExternalsFolder;
+            item.index = 0;
+            AddTreeItem(parent, TVI_LAST, L"Externals (" + std::to_wstring(info.external_count) + L")",
+                        item, info.external_count > 0);
+
+            item.kind = ItemKind::TypesFolder;
+            item.index = 0;
+            AddTreeItem(parent, TVI_LAST, L"Types (" + std::to_wstring(info.type_count) + L")", item,
+                        info.type_count > 0);
+
+            item.kind = ItemKind::ObjectsFolder;
+            item.index = 0;
+            AddTreeItem(parent, TVI_LAST, L"Objects (" + std::to_wstring(info.object_count) + L")",
+                        item, info.object_count > 0);
+            break;
+        }
+        case ItemKind::ExternalsFolder: {
+            const LoadedBundle* bundle = workspace_.FindBundle(data.bundleId);
+            if (bundle == nullptr) {
+                break;
+            }
+            ua_serialized_file_info info = {};
+            if (ua_bundle_get_serialized_file(bundle->context, data.fileIndex, &info) != UA_STATUS_OK) {
+                break;
+            }
+            for (uint32_t i = 0; i < info.external_count; ++i) {
+                TreeItemData item;
+                item.kind = ItemKind::External;
+                item.bundleId = data.bundleId;
+                item.fileIndex = data.fileIndex;
+                item.index = i;
+                AddTreeItem(parent, TVI_LAST,
+                            workspace_.FormatExternalTreeLabel(data.bundleId, data.fileIndex, i), item,
+                            false);
+            }
+            break;
+        }
+        case ItemKind::TypesFolder: {
+            const LoadedBundle* bundle = workspace_.FindBundle(data.bundleId);
+            if (bundle == nullptr) {
+                break;
+            }
+            ua_serialized_file_info info = {};
+            if (ua_bundle_get_serialized_file(bundle->context, data.fileIndex, &info) != UA_STATUS_OK) {
+                break;
+            }
+            for (uint32_t i = 0; i < info.type_count; ++i) {
+                ua_type_info type = {};
+                if (ua_serialized_file_get_type(bundle->context, data.fileIndex, i, &type) !=
+                    UA_STATUS_OK) {
+                    continue;
+                }
+                TreeItemData item;
+                item.kind = ItemKind::Type;
+                item.bundleId = data.bundleId;
+                item.fileIndex = data.fileIndex;
+                item.index = i;
+                std::wostringstream label;
+                label << L"[" << i << L"] " << Utf8ToWide(type.class_name)
+                      << L"  (classID=" << type.class_id << L", nodes=" << type.node_count
+                      << L", stripped=" << type.is_stripped << L")";
+                AddTreeItem(parent, TVI_LAST, label.str(), item, false);
+            }
+            break;
+        }
+        case ItemKind::ObjectsFolder: {
+            const LoadedBundle* bundle = workspace_.FindBundle(data.bundleId);
+            if (bundle == nullptr) {
+                break;
+            }
+            ua_serialized_file_info info = {};
+            if (ua_bundle_get_serialized_file(bundle->context, data.fileIndex, &info) != UA_STATUS_OK) {
+                break;
+            }
+            for (uint32_t i = 0; i < info.object_count; ++i) {
+                ua_object_info object = {};
+                if (ua_serialized_file_get_object(bundle->context, data.fileIndex, i, &object) !=
+                    UA_STATUS_OK) {
+                    continue;
+                }
+                TreeItemData item;
+                item.kind = ItemKind::Object;
+                item.bundleId = data.bundleId;
+                item.fileIndex = data.fileIndex;
+                item.index = i;
+                std::wostringstream label;
+                label << L"[" << i << L"] pathID=" << object.path_id << L" "
+                      << Utf8ToWide(object.class_name) << L"  (" << object.byte_size
+                      << L" bytes, decoded=" << (object.decoded != 0 ? L"yes" : L"no") << L")";
+                AddTreeItem(parent, TVI_LAST, label.str(), item, false);
+            }
+            break;
+        }
+        case ItemKind::UnresolvedFolder: {
+            for (const ExternalRef& ref : workspace_.GetExternals()) {
+                if (ref.resolved) {
+                    continue;
+                }
+                const LoadedBundle* owner = workspace_.FindBundle(ref.bundleId);
+                TreeItemData item;
+                item.kind = ItemKind::External;
+                item.bundleId = ref.bundleId;
+                item.fileIndex = ref.fileIndex;
+                item.index = ref.externalIndex;
+                std::wostringstream label;
+                label << (owner != nullptr ? BaseName(owner->path) : L"<bundle>") << L" / SF["
+                      << ref.fileIndex << L"] / [FileID " << (ref.externalIndex + 1) << L"] "
+                      << Utf8ToWide(ref.path.c_str()) << L"  -> NOT LOADED";
+                AddTreeItem(parent, TVI_LAST, label.str(), item, false);
+            }
+            break;
+        }
+        case ItemKind::External:
+        case ItemKind::Type:
+        case ItemKind::Object:
+            break;
+    }
+}
+
+void MainWindow::EnsureChildren(uint32_t itemIndex, HTREEITEM item) {
+    if (itemIndex >= treeItems_.size() || treeItems_[itemIndex].childrenLoaded) {
+        return;
+    }
+    const TreeItemData data = treeItems_[itemIndex];
+    const HTREEITEM firstChild = TreeView_GetChild(hTree_, item);
+    if (firstChild != nullptr && TreeItemParam(hTree_, firstChild) == 0) {
+        TreeView_DeleteItem(hTree_, firstChild);
+    }
+    treeItems_[itemIndex].childrenLoaded = true;
+    PopulateChildren(data, item);
+}
+
+void MainWindow::OnTreeExpanding(NMTREEVIEWW* notify) {
+    if (notify == nullptr || notify->action != TVE_EXPAND || notify->itemNew.hItem == nullptr) {
+        return;
+    }
+    const LPARAM lParam = TreeItemParam(hTree_, notify->itemNew.hItem);
+    if (lParam > 0) {
+        EnsureChildren(static_cast<uint32_t>(lParam - 1), notify->itemNew.hItem);
+    }
+}
+
+void MainWindow::OnTreeSelectionChanged(NMTREEVIEWW* notify) {
+    if (notify == nullptr || notify->itemNew.hItem == nullptr) {
+        return;
+    }
+    const LPARAM lParam = TreeItemParam(hTree_, notify->itemNew.hItem);
+    if (lParam <= 0) {
+        return;
+    }
+    const uint32_t index = static_cast<uint32_t>(lParam - 1);
+    if (index < treeItems_.size()) {
+        UpdateInspector(treeItems_[index]);
+    }
+}
+
+HTREEITEM MainWindow::FindTreeItem(ItemKind kind, uint32_t bundleId, uint32_t fileIndex,
+                                   uint32_t index) const {
+    for (const TreeItemData& item : treeItems_) {
+        if (item.handle != nullptr && item.kind == kind && item.bundleId == bundleId &&
+            item.fileIndex == fileIndex && item.index == index) {
+            return item.handle;
+        }
+    }
+    return nullptr;
+}
+
+void MainWindow::RebuildTree(uint32_t targetBundleId, uint32_t targetFileIndex,
+                             bool selectTargetFile) {
+    SendMessageW(hTree_, WM_SETREDRAW, FALSE, 0);
+    TreeView_DeleteAllItems(hTree_);
+    treeItems_.clear();
+    treeItems_.reserve(256);
+    rootItem_ = nullptr;
+
+    TreeItemData rootData;
+    rootData.kind = ItemKind::Workspace;
+    const uint32_t rootIndex =
+        AddTreeItem(TVI_ROOT, TVI_LAST, L"Workspace", rootData, true);
+    if (rootIndex != UINT32_MAX) {
+        rootItem_ = treeItems_[rootIndex].handle;
+        EnsureChildren(rootIndex, rootItem_);
+        TreeView_Expand(hTree_, rootItem_, TVE_EXPAND);
+    }
+
+    SendMessageW(hTree_, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(hTree_, nullptr, TRUE);
+
+    HTREEITEM target = nullptr;
+    if (targetBundleId != 0) {
+        const HTREEITEM hBundle = FindTreeItem(ItemKind::Bundle, targetBundleId, 0, 0);
+        if (hBundle != nullptr) {
+            target = hBundle;
+            if (selectTargetFile) {
+                TreeView_Expand(hTree_, hBundle, TVE_EXPAND);
+                const HTREEITEM hFolder =
+                    FindTreeItem(ItemKind::SerializedFilesFolder, targetBundleId, 0, 0);
+                if (hFolder != nullptr) {
+                    TreeView_Expand(hTree_, hFolder, TVE_EXPAND);
+                    const HTREEITEM hSf =
+                        FindTreeItem(ItemKind::SerializedFile, targetBundleId, targetFileIndex, 0);
+                    if (hSf != nullptr) {
+                        target = hSf;
+                    } else {
+                        target = hFolder;
+                    }
+                }
+            }
+        }
+    }
+    if (target == nullptr) {
+        target = rootItem_;
+    }
+    if (target != nullptr) {
+        TreeView_SelectItem(hTree_, target);
+        TreeView_EnsureVisible(hTree_, target);
+    }
+    UpdateTitleAndStatus();
+}
+
+void MainWindow::ShowActiveTabContent() {
+    int selection = 0;
+    if (hTabs_ != nullptr) {
+        selection = TabCtrl_GetCurSel(hTabs_);
+    }
+    const bool showHex = selection == 3;
+    const std::wstring* text = &detailsText_;
+    if (selection == 1) {
+        text = &fieldsText_;
+    } else if (selection == 2) {
+        text = &typeTreeText_;
+    } else if (showHex) {
+        text = &hexText_;
+    }
+
+    if (hEdit_ != nullptr) {
+        ShowWindow(hEdit_, showHex ? SW_HIDE : SW_SHOW);
+    }
+    if (hHexEdit_ != nullptr) {
+        ShowWindow(hHexEdit_, showHex ? SW_SHOW : SW_HIDE);
+    }
+    HWND target = (showHex && hHexEdit_ != nullptr) ? hHexEdit_ : hEdit_;
+    if (target != nullptr) {
+        SetWindowTextW(target, text != nullptr ? text->c_str() : L"");
+        SendMessageW(target, EM_SETSEL, 0, 0);
+        SendMessageW(target, EM_SCROLLCARET, 0, 0);
+    }
+}
+
+std::wstring MainWindow::BuildUnresolvedDetails() const {
+    std::wostringstream out;
+    out << L"Unresolved Externals\n\n";
+    uint32_t count = 0;
+    for (const ExternalRef& ref : workspace_.GetExternals()) {
+        if (ref.resolved) {
+            continue;
+        }
+        ++count;
+        const LoadedBundle* owner = workspace_.FindBundle(ref.bundleId);
+        out << L"  " << (owner != nullptr ? BaseName(owner->path) : L"<bundle>") << L" / SF["
+            << ref.fileIndex << L"] / [FileID " << (ref.externalIndex + 1) << L"] "
+            << Utf8ToWide(ref.path.c_str()) << L"\n";
+    }
+    if (count == 0) {
+        out << L"  (all externals are resolved)\n";
+    } else {
+        out << L"\nDouble-click an entry under this folder to locate and open the target bundle.\n";
+    }
+    return out.str();
+}
+
+void MainWindow::UpdateInspector(const TreeItemData& data) {
+    fieldsText_ = kHintFields;
+    typeTreeText_ = kHintTypeTree;
+    hexText_ = kHintHex;
+    detailsText_.clear();
+
+    switch (data.kind) {
+        case ItemKind::Workspace:
+            detailsText_ = workspace_.FormatWorkspaceSummary();
+            break;
+        case ItemKind::Bundle:
+            detailsText_ = workspace_.FormatBundle(data.bundleId);
+            break;
+        case ItemKind::SerializedFilesFolder:
+            detailsText_ = L"SerializedFiles folder\n\n" +
+                           workspace_.FormatBundle(data.bundleId);
+            break;
+        case ItemKind::SerializedFile:
+            detailsText_ = workspace_.FormatSerializedFile(data.bundleId, data.fileIndex);
+            break;
+        case ItemKind::ExternalsFolder:
+            detailsText_ = workspace_.FormatExternalsFolder(data.bundleId, data.fileIndex);
+            break;
+        case ItemKind::External:
+            detailsText_ = workspace_.FormatExternal(data.bundleId, data.fileIndex, data.index);
+            break;
+        case ItemKind::TypesFolder:
+            detailsText_ = workspace_.FormatTypesFolder(data.bundleId, data.fileIndex);
+            break;
+        case ItemKind::Type:
+            detailsText_ = workspace_.FormatType(data.bundleId, data.fileIndex, data.index);
+            typeTreeText_ = workspace_.FormatTypeTree(data.bundleId, data.fileIndex, data.index);
+            break;
+        case ItemKind::ObjectsFolder:
+            detailsText_ = workspace_.FormatObjectsFolder(data.bundleId, data.fileIndex);
+            break;
+        case ItemKind::Object:
+            detailsText_ = workspace_.FormatObject(data.bundleId, data.fileIndex, data.index);
+            fieldsText_ = L"Fields view placeholder.";
+            typeTreeText_ =
+                workspace_.FormatObjectTypeTree(data.bundleId, data.fileIndex, data.index);
+            hexText_ = workspace_.FormatObjectHex(data.bundleId, data.fileIndex, data.index,
+                                                  kHexDumpLimit);
+            break;
+        case ItemKind::UnresolvedFolder:
+            detailsText_ = BuildUnresolvedDetails();
+            break;
+    }
+    ShowActiveTabContent();
+}
+
+const MainWindow::TreeItemData* MainWindow::SelectedItemData() const {
+    if (hTree_ == nullptr) {
+        return nullptr;
+    }
+    const HTREEITEM selected = TreeView_GetSelection(hTree_);
+    if (selected == nullptr) {
+        return nullptr;
+    }
+    const LPARAM lParam = TreeItemParam(hTree_, selected);
+    if (lParam <= 0) {
+        return nullptr;
+    }
+    const uint32_t index = static_cast<uint32_t>(lParam - 1);
+    if (index >= treeItems_.size()) {
+        return nullptr;
+    }
+    return &treeItems_[index];
+}
+
+void MainWindow::UpdateTitleAndStatus() {
+    uint32_t serializedFiles = 0;
+    uint32_t objects = 0;
+    for (const LoadedBundle* bundle : workspace_.GetBundles()) {
+        serializedFiles += bundle->serializedFileCount;
+        objects += bundle->objectCount;
+    }
+    const uint32_t unresolved = workspace_.UnresolvedExternalCount();
+    const uint32_t bundles = static_cast<uint32_t>(workspace_.GetBundles().size());
+
+    std::wostringstream title;
+    title << L"UnityAssetBundle Viewer";
+    if (bundles != 0) {
+        title << L" - " << bundles << L" bundle(s), " << serializedFiles << L" SerializedFile(s), "
+              << objects << L" object(s)";
+        if (unresolved != 0) {
+            title << L", " << unresolved << L" unresolved external(s)";
+        }
+    }
+    if (hwnd_ != nullptr) {
+        SetWindowTextW(hwnd_, title.str().c_str());
+    }
+
+    std::wostringstream status;
+    if (bundles == 0) {
+        status << L"Ready - open one or more .unity3d bundles (Ctrl+O)";
+    } else {
+        status << bundles << L" bundle(s) | " << serializedFiles << L" SerializedFile(s) | "
+               << objects << L" object(s) | " << workspace_.GetExternals().size()
+               << L" external(s) | " << unresolved << L" unresolved";
+    }
+    if (hStatus_ != nullptr) {
+        const std::wstring text = status.str();
+        SendMessageW(hStatus_, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(text.c_str()));
+    }
+}
+
+void MainWindow::OpenBundlePaths(const std::vector<std::wstring>& paths) {
+    if (paths.empty()) {
+        return;
+    }
+    SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+    std::wstring errors;
+    uint32_t lastBundleId = 0;
+    for (const std::wstring& path : paths) {
+        std::wstring error;
+        const uint32_t id = workspace_.LoadBundle(path, error);
+        if (id != 0) {
+            lastBundleId = id;
+        } else {
+            if (!errors.empty()) {
+                errors += L"\n";
+            }
+            errors += path + L": " + error;
+        }
+    }
+    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    RebuildTree(lastBundleId, 0, lastBundleId != 0);
+    if (!errors.empty()) {
+        MessageBoxW(hwnd_, errors.c_str(), L"Open Bundle Failed", MB_OK | MB_ICONERROR);
+    }
+}
+
+void MainWindow::OpenBundlesDialog() {
+    std::vector<wchar_t> buffer(65536, L'\0');
+    OPENFILENAMEW dialog = {};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = hwnd_;
+    dialog.lpstrFilter = L"AssetBundle (*.unity3d)\0*.unity3d\0All Files (*.*)\0*.*\0";
+    dialog.nFilterIndex = 1;
+    dialog.lpstrFile = buffer.data();
+    dialog.nMaxFile = static_cast<DWORD>(buffer.size());
+    dialog.lpstrTitle = L"Open AssetBundle(s)";
+    dialog.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+                   OFN_HIDEREADONLY;
+
+    if (GetOpenFileNameW(&dialog) == FALSE) {
+        return;
+    }
+
+    std::vector<std::wstring> paths;
+    const wchar_t* cursor = buffer.data();
+    const std::wstring first(cursor);
+    cursor += first.size() + 1;
+    if (*cursor == L'\0') {
+        paths.push_back(first);
+    } else {
+        while (*cursor != L'\0') {
+            const std::wstring name(cursor);
+            cursor += name.size() + 1;
+            std::wstring full = first;
+            if (!full.empty() && full.back() != L'\\' && full.back() != L'/') {
+                full.push_back(L'\\');
+            }
+            full += name;
+            paths.push_back(std::move(full));
+        }
+    }
+    OpenBundlePaths(paths);
+}
+
+void MainWindow::ReloadAllBundles() {
+    if (workspace_.GetBundles().empty()) {
+        UpdateTitleAndStatus();
+        return;
+    }
+    SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+    std::wstring errors;
+    const uint32_t lastId = workspace_.ReloadAll(errors);
+    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    RebuildTree(lastId, 0, lastId != 0);
+    if (!errors.empty()) {
+        MessageBoxW(hwnd_, errors.c_str(), L"Reload Failed", MB_OK | MB_ICONERROR);
+    }
+}
+
+void MainWindow::CloseAllBundles() {
+    workspace_.CloseAll();
+    RebuildTree(0, 0, false);
+}
+
+void MainWindow::CloseSelectedBundle() {
+    const TreeItemData* selected = SelectedItemData();
+    if (selected == nullptr || selected->bundleId == 0) {
+        MessageBoxW(hwnd_, L"Select a bundle or one of its items first.", L"Close Selected Bundle",
+                    MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    const uint32_t bundleId = selected->bundleId;
+    workspace_.CloseBundle(bundleId);
+    RebuildTree(0, 0, false);
+}
+
+void MainWindow::CollapseAll() {
+    if (rootItem_ == nullptr) {
+        return;
+    }
+    TreeView_Expand(hTree_, rootItem_, TVE_COLLAPSE);
+    TreeView_Expand(hTree_, rootItem_, TVE_EXPAND);
+    TreeView_SelectItem(hTree_, rootItem_);
+    TreeView_EnsureVisible(hTree_, rootItem_);
+}
+
+bool MainWindow::JumpToSerializedFile(uint32_t bundleId, uint32_t fileIndex) {
+    const HTREEITEM hBundle = FindTreeItem(ItemKind::Bundle, bundleId, 0, 0);
+    if (hBundle == nullptr) {
+        return false;
+    }
+    TreeView_Expand(hTree_, hBundle, TVE_EXPAND);
+    const HTREEITEM hFolder = FindTreeItem(ItemKind::SerializedFilesFolder, bundleId, 0, 0);
+    if (hFolder == nullptr) {
+        return false;
+    }
+    TreeView_Expand(hTree_, hFolder, TVE_EXPAND);
+    const HTREEITEM hSf = FindTreeItem(ItemKind::SerializedFile, bundleId, fileIndex, 0);
+    if (hSf == nullptr) {
+        return false;
+    }
+    TreeView_SelectItem(hTree_, hSf);
+    TreeView_EnsureVisible(hTree_, hSf);
+    SetFocus(hTree_);
+    return true;
+}
+
+void MainWindow::LocateTargetForExternal(uint32_t bundleId, uint32_t fileIndex,
+                                         uint32_t externalIndex) {
+    std::vector<wchar_t> buffer(32768, L'\0');
+    OPENFILENAMEW dialog = {};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = hwnd_;
+    dialog.lpstrFilter = L"AssetBundle (*.unity3d)\0*.unity3d\0All Files (*.*)\0*.*\0";
+    dialog.nFilterIndex = 1;
+    dialog.lpstrFile = buffer.data();
+    dialog.nMaxFile = static_cast<DWORD>(buffer.size());
+    dialog.lpstrTitle = L"Locate Target Bundle";
+    dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+
+    if (GetOpenFileNameW(&dialog) == FALSE) {
+        return;
+    }
+    const std::wstring path(buffer.data());
+    std::wstring error;
+    SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+    const uint32_t newId = workspace_.LoadBundle(path, error);
+    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    if (newId == 0) {
+        MessageBoxW(hwnd_, (path + L": " + error).c_str(), L"Open Bundle Failed",
+                    MB_OK | MB_ICONERROR);
+        return;
+    }
+    RebuildTree(newId, 0, true);
+    const ExternalRef* ref = workspace_.FindExternal(bundleId, fileIndex, externalIndex);
+    if (ref != nullptr && ref->resolved) {
+        JumpToSerializedFile(ref->resolvedBundleId, ref->resolvedFileIndex);
+    } else {
+        MessageBoxW(hwnd_,
+                    L"The selected bundle was opened, but the referenced external SerializedFile "
+                    L"was not found in it.",
+                    L"Target Not Found", MB_OK | MB_ICONINFORMATION);
+    }
+}
+
+void MainWindow::ActivateSelectedItem() {
+    const TreeItemData* selected = SelectedItemData();
+    if (selected == nullptr) {
+        return;
+    }
+    const TreeItemData data = *selected;
+    if (data.kind == ItemKind::External) {
+        const ExternalRef* ref = workspace_.FindExternal(data.bundleId, data.fileIndex, data.index);
+        if (ref != nullptr && ref->resolved) {
+            JumpToSerializedFile(ref->resolvedBundleId, ref->resolvedFileIndex);
+        } else {
+            LocateTargetForExternal(data.bundleId, data.fileIndex, data.index);
+        }
+        return;
+    }
+    if (data.handle != nullptr) {
+        const UINT state = TreeView_GetItemState(hTree_, data.handle, TVIS_EXPANDED);
+        TreeView_Expand(hTree_, data.handle, (state & TVIS_EXPANDED) != 0 ? TVE_COLLAPSE : TVE_EXPAND);
+    }
+}
+
+void MainWindow::ShowAbout() {
+    MessageBoxW(hwnd_,
+                L"UnityAssetBundle Viewer\n\n"
+                L"Win32 debug viewer for Unity AssetBundles built for Unity 2022.3.74f1.\n"
+                L"Uses UnityAssetBundle.dll (C ABI, read-only).\n\n"
+                L"Displays UnityFS blocks/nodes, SerializedFile metadata, TypeTrees, objects,\n"
+                L"externals, decoded fields and raw object bytes across multiple loaded bundles.",
+                L"About UnityAssetBundle Viewer", MB_OK | MB_ICONINFORMATION);
+}
+
+LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
+    switch (message) {
+        case WM_CREATE:
+            return Initialize() ? 0 : -1;
+        case kMsgOpenInitial:
+            if (!initialPaths_.empty()) {
+                OpenBundlePaths(initialPaths_);
+            }
+            return 0;
+        case WM_SIZE:
+            LayoutControls();
+            return 0;
+        case WM_GETMINMAXINFO: {
+            auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
+            info->ptMinTrackSize.x = Scale(900);
+            info->ptMinTrackSize.y = Scale(600);
+            return 0;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT paint = {};
+            HDC dc = BeginPaint(hwnd_, &paint);
+            RECT client = {};
+            GetClientRect(hwnd_, &client);
+            FillRect(dc, &client, reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1));
+            if (splitterRect_.right > splitterRect_.left) {
+                RECT bar = splitterRect_;
+                bar.left += 1;
+                bar.right -= 1;
+                FillRect(dc, &bar, reinterpret_cast<HBRUSH>(COLOR_3DSHADOW + 1));
+            }
+            EndPaint(hwnd_, &paint);
+            return 0;
+        }
+        case WM_COMMAND: {
+            const int id = LOWORD(wParam);
+            switch (id) {
+                case kIdBtnOpen:
+                case kMenuFileOpen:
+                    OpenBundlesDialog();
+                    return 0;
+                case kMenuFileCloseSelected:
+                    CloseSelectedBundle();
+                    return 0;
+                case kMenuFileCloseAll:
+                    CloseAllBundles();
+                    return 0;
+                case kMenuFileExit:
+                    PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+                    return 0;
+                case kIdBtnReload:
+                case kMenuViewReload:
+                    ReloadAllBundles();
+                    return 0;
+                case kIdBtnCollapse:
+                case kMenuViewCollapse:
+                    CollapseAll();
+                    return 0;
+                case kMenuHelpAbout:
+                    ShowAbout();
+                    return 0;
+                default:
+                    break;
+            }
+            break;
+        }
+        case WM_NOTIFY: {
+            auto* header = reinterpret_cast<NMHDR*>(lParam);
+            if (header == nullptr) {
+                break;
+            }
+            if (header->hwndFrom == hTree_) {
+                if (header->code == TVN_ITEMEXPANDINGW) {
+                    OnTreeExpanding(reinterpret_cast<NMTREEVIEWW*>(lParam));
+                    return 0;
+                }
+                if (header->code == TVN_SELCHANGEDW) {
+                    OnTreeSelectionChanged(reinterpret_cast<NMTREEVIEWW*>(lParam));
+                    return 0;
+                }
+                if (header->code == NM_DBLCLK || header->code == NM_RETURN) {
+                    ActivateSelectedItem();
+                    return 0;
+                }
+            } else if (header->hwndFrom == hTabs_ && header->code == TCN_SELCHANGE) {
+                ShowActiveTabContent();
+                return 0;
+            }
+            break;
+        }
+        case WM_DROPFILES: {
+            const HDROP drop = reinterpret_cast<HDROP>(wParam);
+            const UINT count = DragQueryFileW(drop, 0xFFFFFFFFu, nullptr, 0);
+            std::vector<std::wstring> paths;
+            paths.reserve(count);
+            for (UINT i = 0; i < count; ++i) {
+                const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+                if (length == 0) {
+                    continue;
+                }
+                std::wstring path(static_cast<size_t>(length), L'\0');
+                DragQueryFileW(drop, i, path.data(), length + 1);
+                paths.push_back(std::move(path));
+            }
+            DragFinish(drop);
+            OpenBundlePaths(paths);
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            POINT pt = {MouseX(lParam), MouseY(lParam)};
+            if (PtInRect(&splitterRect_, pt)) {
+                draggingSplitter_ = true;
+                SetCapture(hwnd_);
+                return 0;
+            }
+            break;
+        }
+        case WM_MOUSEMOVE: {
+            if (draggingSplitter_) {
+                const int x = MouseX(lParam);
+                splitterWidth_ = x - static_cast<int>(treeRect_.left);
+                LayoutControls();
+                return 0;
+            }
+            break;
+        }
+        case WM_LBUTTONUP: {
+            if (draggingSplitter_) {
+                draggingSplitter_ = false;
+                ReleaseCapture();
+                return 0;
+            }
+            break;
+        }
+        case WM_CAPTURECHANGED:
+            draggingSplitter_ = false;
+            return 0;
+        case WM_SETCURSOR: {
+            if (LOWORD(lParam) == HTCLIENT) {
+                POINT pt = {};
+                GetCursorPos(&pt);
+                ScreenToClient(hwnd_, &pt);
+                if (PtInRect(&splitterRect_, pt)) {
+                    SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                    return TRUE;
+                }
+            }
+            break;
+        }
+        case WM_CLOSE:
+            DestroyWindow(hwnd_);
+            return 0;
+        case WM_DESTROY:
+            PostQuitMessage(0);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd_, message, wParam, lParam);
+}
+
+}  // namespace uagui

@@ -39,6 +39,7 @@ void print_usage(std::ostream& out) {
            "  unityasset-cli repack <bundle> <output>\n"
            "  unityasset-cli files <bundle>\n"
            "  unityasset-cli objects <bundle> [file-index]\n"
+           "  unityasset-cli externals <bundle> [file-index]\n"
            "  unityasset-cli get <bundle> <file-index> <path-id> <field-path>\n"
            "  unityasset-cli dump <bundle> <file-index> <path-id> [max-array-items]\n"
            "  unityasset-cli set <bundle> <file-index> <path-id> <field-path> <value> <output>\n"
@@ -53,6 +54,7 @@ void print_usage(std::ostream& out) {
            "            edits (if any) are rebuilt into the output.\n"
            "  files     List SerializedFile nodes and their type/object counts.\n"
            "  objects   List SerializedFile::ObjectInfo entries.\n"
+           "  externals List SerializedFile::externals_ FileIdentifier entries.\n"
            "  get       Read one field from a decoded object.\n"
            "  dump      Print a decoded object value tree.\n"
            "  set       Edit one primitive/string field and write the bundle to\n"
@@ -647,6 +649,99 @@ int run_objects(int argc, wchar_t** argv) {
     return exitCode;
 }
 
+std::string guid_to_hex(const uint8_t guid[16]) {
+    static constexpr char kHexDigits[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(32);
+    for (int i = 0; i < 16; ++i) {
+        result.push_back(kHexDigits[(guid[i] >> 4) & 0x0F]);
+        result.push_back(kHexDigits[guid[i] & 0x0F]);
+    }
+    return result;
+}
+
+int run_externals(int argc, wchar_t** argv) {
+    if (argc != 3 && argc != 4) {
+        std::cerr << "externals: expected <bundle> [file-index]\n";
+        return kExitUsage;
+    }
+    const std::string bundlePath = wide_to_utf8(argv[2]);
+    if (bundlePath.empty()) {
+        std::cerr << "externals: bundle path is not valid Unicode\n";
+        return kExitUsage;
+    }
+    bool onlyOneFile = false;
+    uint32_t requestedFile = 0;
+    if (argc == 4) {
+        const std::string fileText = wide_to_utf8(argv[3]);
+        if (!parse_u32_arg(fileText, requestedFile)) {
+            std::cerr << "externals: invalid file index '" << fileText << "'\n";
+            return kExitUsage;
+        }
+        onlyOneFile = true;
+    }
+
+    ua_context* context = nullptr;
+    ua_status status = ua_context_create(&context);
+    if (status != UA_STATUS_OK) {
+        std::cerr << "externals: " << ua_status_message(status) << '\n';
+        return status_to_exit_code(status);
+    }
+
+    int exitCode = kExitOk;
+    ua_status openStatus = UA_STATUS_INTERNAL_ERROR;
+    if (!open_bundle(context, bundlePath, "externals", openStatus)) {
+        exitCode = status_to_exit_code(openStatus);
+    } else {
+        uint32_t fileCount = 0;
+        status = ua_bundle_get_serialized_file_count(context, &fileCount);
+        if (status != UA_STATUS_OK) {
+            exitCode = report_failure(context, "externals", status);
+        } else if (fileCount == 0) {
+            std::cout << "no SerializedFile nodes\n";
+        } else if (onlyOneFile && requestedFile >= fileCount) {
+            std::cerr << "externals: file index " << requestedFile << " is out of range (count "
+                      << fileCount << ")\n";
+            exitCode = kExitUsage;
+        } else {
+            const uint32_t first = onlyOneFile ? requestedFile : 0;
+            const uint32_t last = onlyOneFile ? requestedFile + 1 : fileCount;
+            for (uint32_t fileIndex = first; fileIndex < last && exitCode == kExitOk; ++fileIndex) {
+                ua_serialized_file_info fileInfo = {};
+                status = ua_bundle_get_serialized_file(context, fileIndex, &fileInfo);
+                if (status != UA_STATUS_OK) {
+                    exitCode = report_failure(context, "externals", status);
+                    break;
+                }
+                std::cout << "SerializedFile [" << fileIndex << "] " << fileInfo.node_path
+                          << " (externals=" << fileInfo.external_count << ")\n";
+                if (fileInfo.external_count == 0) {
+                    std::cout << "  (none)\n";
+                    continue;
+                }
+                for (uint32_t i = 0; i < fileInfo.external_count && exitCode == kExitOk; ++i) {
+                    ua_external_info external = {};
+                    status = ua_serialized_file_get_external(context, fileIndex, i, &external);
+                    if (status != UA_STATUS_OK) {
+                        exitCode = report_failure(context, "externals", status);
+                        break;
+                    }
+                    std::cout << "  [FileID " << external.file_id << "] type=" << external.type
+                              << " guid=" << guid_to_hex(external.guid)
+                              << " path=" << (external.path != nullptr ? external.path : "")
+                              << '\n';
+                    if (external.temp_empty != nullptr && *external.temp_empty != '\0') {
+                        std::cout << "      tempEmpty=" << external.temp_empty << '\n';
+                    }
+                }
+            }
+        }
+    }
+
+    ua_context_destroy(context);
+    return exitCode;
+}
+
 int run_get(int argc, wchar_t** argv) {
     if (argc != 6) {
         std::cerr << "get: expected <bundle> <file-index> <path-id> <field-path>\n";
@@ -829,6 +924,9 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (command == L"objects") {
         return run_objects(argc, argv);
+    }
+    if (command == L"externals") {
+        return run_externals(argc, argv);
     }
     if (command == L"get") {
         return run_get(argc, argv);

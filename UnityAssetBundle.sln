@@ -9,6 +9,11 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UnityAssetBundle.Cli", "src
 		{A1B2C3D4-1111-4A5B-9C6D-7E8F90123456} = {A1B2C3D4-1111-4A5B-9C6D-7E8F90123456}
 	EndProjectSection
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "UnityAssetBundle.Gui", "src\UnityAssetBundle.Gui\UnityAssetBundle.Gui.vcxproj", "{D4E5F6A7-4444-4D8E-AF90-B1C234567890}"
+	ProjectSection(ProjectDependencies) = postProject
+		{A1B2C3D4-1111-4A5B-9C6D-7E8F90123456} = {A1B2C3D4-1111-4A5B-9C6D-7E8F90123456}
+	EndProjectSection
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -23,6 +28,10 @@ Global
 		{B2C3D4E5-2222-4B6C-8D7E-9FA012345678}.Debug|x64.Build.0 = Debug|x64
 		{B2C3D4E5-2222-4B6C-8D7E-9FA012345678}.Release|x64.ActiveCfg = Release|x64
 		{B2C3D4E5-2222-4B6C-8D7E-9FA012345678}.Release|x64.Build.0 = Release|x64
+		{D4E5F6A7-4444-4D8E-AF90-B1C234567890}.Debug|x64.ActiveCfg = Debug|x64
+		{D4E5F6A7-4444-4D8E-AF90-B1C234567890}.Debug|x64.Build.0 = Debug|x64
+		{D4E5F6A7-4444-4D8E-AF90-B1C234567890}.Release|x64.ActiveCfg = Release|x64
+		{D4E5F6A7-4444-4D8E-AF90-B1C234567890}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
