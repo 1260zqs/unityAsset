@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cwctype>
 #include <sstream>
 #include <utility>
 
@@ -30,6 +31,8 @@ constexpr int kIdTabs = 1102;
 constexpr int kIdEdit = 1103;
 constexpr int kIdHexEdit = 1105;
 constexpr int kIdStatus = 1104;
+constexpr int kIdSearch = 1106;
+constexpr int kIdList = 1107;
 
 constexpr int kMenuFileOpen = 2001;
 constexpr int kMenuFileCloseSelected = 2002;
@@ -221,6 +224,31 @@ bool MainWindow::CreateControls() {
         SendMessageW(hHexEdit_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(4, 4));
     }
 
+    hSearch_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+        0, 0, 0, 0, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdSearch)),
+        instance, nullptr);
+
+    hList_ = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA |
+            LVS_SHOWSELALWAYS | LVS_SINGLESEL,
+        0, 0, 0, 0, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdList)),
+        instance, nullptr);
+    if (hList_ != nullptr) {
+        ListView_SetExtendedListViewStyle(hList_, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER |
+                                                   LVS_EX_GRIDLINES | LVS_EX_LABELTIP);
+        const wchar_t* headers[] = {L"Name", L"Type", L"Identity", L"State"};
+        const int widths[] = {260, 140, 150, 180};
+        for (int i = 0; i < 4; ++i) {
+            LVCOLUMNW column = {};
+            column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+            column.pszText = const_cast<wchar_t*>(headers[i]);
+            column.cx = Scale(widths[i]);
+            column.iSubItem = i;
+            ListView_InsertColumn(hList_, i, &column);
+        }
+    }
+
     hStatus_ = CreateWindowExW(0, STATUSCLASSNAMEW, L"", WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP, 0,
                                0, 0, 0, hwnd_,
                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdStatus)), instance,
@@ -228,15 +256,16 @@ bool MainWindow::CreateControls() {
 
     if (hBtnOpen_ == nullptr || hBtnReload_ == nullptr || hBtnCollapse_ == nullptr ||
         hTree_ == nullptr || hTabs_ == nullptr || hEdit_ == nullptr || hHexEdit_ == nullptr ||
-        hStatus_ == nullptr) {
+        hSearch_ == nullptr || hList_ == nullptr || hStatus_ == nullptr) {
         return false;
     }
 
-    HWND uiControls[] = {hBtnOpen_, hBtnReload_, hBtnCollapse_, hTree_, hTabs_, hStatus_};
+    HWND uiControls[] = {hBtnOpen_, hBtnReload_, hBtnCollapse_, hTree_, hTabs_, hSearch_, hList_, hStatus_};
     for (HWND control : uiControls) {
         SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_), TRUE);
     }
     const WPARAM monoFont = reinterpret_cast<WPARAM>(monoFont_ != nullptr ? monoFont_ : uiFont_);
+    SendMessageW(hSearch_, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_), TRUE);
     SendMessageW(hEdit_, WM_SETFONT, monoFont, TRUE);
     SendMessageW(hHexEdit_, WM_SETFONT, monoFont, TRUE);
     DragAcceptFiles(hwnd_, TRUE);
@@ -282,16 +311,18 @@ void MainWindow::LayoutControls() {
     }
     RECT statusRect = {};
     int statusHeight = 0;
-    if (hStatus_ != nullptr) {
-        GetWindowRect(hStatus_, &statusRect);
+    if (hStatus_ != nullptr && GetWindowRect(hStatus_, &statusRect)) {
         statusHeight = statusRect.bottom - statusRect.top;
     }
 
     const int margin = Scale(6);
     const int toolbarHeight = Scale(34);
-    const int gap = Scale(6);
     const int top = toolbarHeight + Scale(2);
-    const int bottom = std::max(top, static_cast<int>(client.bottom) - statusHeight);
+    const int bottom = std::max(top, static_cast<int>(client.bottom) - statusHeight - margin);
+    const int splitter = Scale(6);
+    const int minTree = Scale(190);
+    const int minCenter = Scale(280);
+    const int minInspector = Scale(300);
 
     int bx = margin;
     const int by = Scale(4);
@@ -302,38 +333,31 @@ void MainWindow::LayoutControls() {
     bx += Scale(110);
     MoveWindow(hBtnCollapse_, bx, by, Scale(114), bh, TRUE);
 
-    const int minLeft = Scale(210);
-    const int minRight = Scale(380);
-    int maxSplitter = static_cast<int>(client.right) - margin * 2 - gap - minRight;
-    if (maxSplitter < minLeft) {
-        maxSplitter = minLeft;
-    }
-    splitterWidth_ = std::max(minLeft, std::min(splitterWidth_, maxSplitter));
+    const int available = std::max(0, static_cast<int>(client.right) - margin * 2 - splitter * 2);
+    const int maxTree = std::max(minTree, available - minCenter - minInspector);
+    splitterWidth_ = std::max(minTree, std::min(splitterWidth_ == 0 ? Scale(245) : splitterWidth_, maxTree));
+    inspectorWidth_ = std::max(minInspector, std::min(inspectorWidth_, available - splitterWidth_ - minCenter));
 
-    treeRect_.left = margin;
-    treeRect_.top = top;
-    treeRect_.right = margin + splitterWidth_;
-    treeRect_.bottom = bottom;
+    treeRect_ = {margin, top, margin + splitterWidth_, bottom};
+    leftSplitterRect_ = {treeRect_.right, top, treeRect_.right + splitter, bottom};
+    listRect_ = {leftSplitterRect_.right, top,
+                 std::max(leftSplitterRect_.right, static_cast<int>(client.right) - margin - inspectorWidth_ - splitter),
+                 bottom};
+    rightSplitterRect_ = {listRect_.right, top, listRect_.right + splitter, bottom};
+    splitterRect_ = leftSplitterRect_;
+    tabsRect_ = {rightSplitterRect_.right, top,
+                 std::max(rightSplitterRect_.right, static_cast<int>(client.right) - margin), bottom};
 
-    splitterRect_.left = treeRect_.right;
-    splitterRect_.top = top;
-    splitterRect_.right = splitterRect_.left + gap;
-    splitterRect_.bottom = bottom;
+    MoveWindow(hTree_, treeRect_.left, treeRect_.top,
+               treeRect_.right - treeRect_.left, std::max(0L, treeRect_.bottom - treeRect_.top), TRUE);
+    MoveWindow(hSearch_, listRect_.left, listRect_.top,
+               listRect_.right - listRect_.left, Scale(28), TRUE);
+    MoveWindow(hList_, listRect_.left, listRect_.top + Scale(32),
+               listRect_.right - listRect_.left,
+               std::max(0L, listRect_.bottom - listRect_.top - Scale(32)), TRUE);
+    MoveWindow(hTabs_, tabsRect_.left, tabsRect_.top,
+               tabsRect_.right - tabsRect_.left, tabsRect_.bottom - tabsRect_.top, TRUE);
 
-    tabsRect_.left = splitterRect_.right;
-    tabsRect_.top = top;
-    tabsRect_.right = std::max(static_cast<int>(tabsRect_.left),
-                               static_cast<int>(client.right) - margin);
-    tabsRect_.bottom = bottom;
-
-    if (hTree_ != nullptr) {
-        MoveWindow(hTree_, treeRect_.left, treeRect_.top, treeRect_.right - treeRect_.left,
-                   std::max(0L, treeRect_.bottom - treeRect_.top), TRUE);
-    }
-    if (hTabs_ != nullptr) {
-        MoveWindow(hTabs_, tabsRect_.left, tabsRect_.top, tabsRect_.right - tabsRect_.left,
-                   std::max(0L, tabsRect_.bottom - tabsRect_.top), TRUE);
-    }
     if (hTabs_ != nullptr && hEdit_ != nullptr && hHexEdit_ != nullptr) {
         RECT editRect = {0, 0, tabsRect_.right - tabsRect_.left, tabsRect_.bottom - tabsRect_.top};
         TabCtrl_AdjustRect(hTabs_, FALSE, &editRect);
@@ -647,7 +671,9 @@ void MainWindow::OnTreeSelectionChanged(NMTREEVIEWW* notify) {
     }
     const uint32_t index = static_cast<uint32_t>(lParam - 1);
     if (index < treeItems_.size()) {
+        SaveActiveViewState();
         UpdateInspector(treeItems_[index]);
+        RefreshContentView(treeItems_[index]);
     }
 }
 
@@ -742,6 +768,250 @@ void MainWindow::ShowActiveTabContent() {
         SendMessageW(target, EM_SETSEL, 0, 0);
         SendMessageW(target, EM_SCROLLCARET, 0, 0);
     }
+}
+
+uint64_t MainWindow::MakeViewKey(const TreeItemData& data) const noexcept {
+    uint64_t value = static_cast<uint64_t>(data.kind);
+    value = (value * 0x9E3779B185EBCA87ull) ^ data.bundleId;
+    value = (value * 0xC2B2AE3D27D4EB4Full) ^ data.fileIndex;
+    return value;
+}
+
+uint64_t MainWindow::MakeRowIdentity(const ListRow& row) const noexcept {
+    uint64_t value = static_cast<uint64_t>(row.kind) + 0x9E3779B97F4A7C15ull;
+    value ^= static_cast<uint64_t>(row.bundleId) + (value << 6) + (value >> 2);
+    value ^= static_cast<uint64_t>(row.fileIndex) + (value << 6) + (value >> 2);
+    value ^= static_cast<uint64_t>(row.index) + (value << 6) + (value >> 2);
+    return value;
+}
+
+void MainWindow::SaveActiveViewState() {
+    if (activeViewKey_ == 0 || hList_ == nullptr) {
+        return;
+    }
+    ViewState& state = viewStates_[activeViewKey_];
+    state.topIndex = std::max(0, ListView_GetTopIndex(hList_));
+    const int selected = ListView_GetNextItem(hList_, -1, LVNI_SELECTED);
+    if (selected >= 0 && static_cast<size_t>(selected) < visibleRows_.size()) {
+        state.selectedIdentity = MakeRowIdentity(contentRows_[visibleRows_[selected]]);
+    }
+    if (hSearch_ != nullptr) {
+        const int length = GetWindowTextLengthW(hSearch_);
+        std::wstring filter(static_cast<size_t>(std::max(0, length)) + 1, L'\\0');
+        if (length > 0) {
+            GetWindowTextW(hSearch_, filter.data(), length + 1);
+        }
+        filter.resize(static_cast<size_t>(std::max(0, length)));
+        state.filter = std::move(filter);
+    }
+}
+
+void MainWindow::BuildContentRows(const TreeItemData& data) {
+    contentRows_.clear();
+    activeViewKey_ = MakeViewKey(data);
+    const LoadedBundle* bundle = data.bundleId != 0 ? workspace_.FindBundle(data.bundleId) : nullptr;
+    auto add = [this](ItemKind kind, uint32_t bundleId, uint32_t fileIndex, uint32_t index,
+                      std::wstring name, std::wstring type, std::wstring identity,
+                      std::wstring state, uint64_t sortValue = 0) {
+        ListRow row;
+        row.kind = kind;
+        row.bundleId = bundleId;
+        row.fileIndex = fileIndex;
+        row.index = index;
+        row.name = std::move(name);
+        row.type = std::move(type);
+        row.identity = std::move(identity);
+        row.state = std::move(state);
+        row.sortValue = sortValue;
+        contentRows_.push_back(std::move(row));
+    };
+
+    switch (data.kind) {
+        case ItemKind::Workspace:
+            for (const LoadedBundle* item : workspace_.GetBundles()) {
+                add(ItemKind::Bundle, item->id, 0, 0, BaseName(item->path), L"AssetBundle",
+                    std::to_wstring(item->id), std::to_wstring(item->serializedFileCount) + L" SerializedFiles",
+                    item->objectCount);
+            }
+            break;
+        case ItemKind::Bundle:
+        case ItemKind::SerializedFilesFolder:
+            if (bundle != nullptr) {
+                for (uint32_t i = 0; i < bundle->serializedFileCount; ++i) {
+                    ua_serialized_file_info info = {};
+                    if (ua_bundle_get_serialized_file(bundle->context, i, &info) != UA_STATUS_OK) continue;
+                    add(ItemKind::SerializedFile, data.bundleId, i, 0,
+                        Utf8ToWide(info.node_path), L"SerializedFile", L"SF[" + std::to_wstring(i) + L"]",
+                        std::to_wstring(info.object_count) + L" objects", info.object_count);
+                }
+            }
+            break;
+        case ItemKind::SerializedFile:
+            if (bundle != nullptr) {
+                ua_serialized_file_info info = {};
+                if (ua_bundle_get_serialized_file(bundle->context, data.fileIndex, &info) == UA_STATUS_OK) {
+                    add(ItemKind::ExternalsFolder, data.bundleId, data.fileIndex, 0, L"Externals",
+                        L"Folder", std::to_wstring(info.external_count), L"Dependencies", info.external_count);
+                    add(ItemKind::TypesFolder, data.bundleId, data.fileIndex, 0, L"Types",
+                        L"Folder", std::to_wstring(info.type_count), L"Type definitions", info.type_count);
+                    add(ItemKind::ObjectsFolder, data.bundleId, data.fileIndex, 0, L"Objects",
+                        L"Folder", std::to_wstring(info.object_count), L"Serialized objects", info.object_count);
+                }
+            }
+            break;
+        case ItemKind::ExternalsFolder:
+            if (bundle != nullptr) {
+                ua_serialized_file_info info = {};
+                if (ua_bundle_get_serialized_file(bundle->context, data.fileIndex, &info) == UA_STATUS_OK) {
+                    for (uint32_t i = 0; i < info.external_count; ++i) {
+                        ua_external_info external = {};
+                        if (ua_serialized_file_get_external(bundle->context, data.fileIndex, i, &external) != UA_STATUS_OK) continue;
+                        const ExternalRef* ref = workspace_.FindExternal(data.bundleId, data.fileIndex, i);
+                        const bool resolved = ref != nullptr && ref->resolved;
+                        add(ItemKind::External, data.bundleId, data.fileIndex, i,
+                            Utf8ToWide(external.path), L"External", L"FileID " + std::to_wstring(external.file_id),
+                            resolved ? L"RESOLVED" : L"NOT LOADED", i);
+                    }
+                }
+            }
+            break;
+        case ItemKind::TypesFolder:
+            if (bundle != nullptr) {
+                ua_serialized_file_info info = {};
+                if (ua_bundle_get_serialized_file(bundle->context, data.fileIndex, &info) == UA_STATUS_OK) {
+                    for (uint32_t i = 0; i < info.type_count; ++i) {
+                        ua_type_info type = {};
+                        if (ua_serialized_file_get_type(bundle->context, data.fileIndex, i, &type) != UA_STATUS_OK) continue;
+                        add(ItemKind::Type, data.bundleId, data.fileIndex, i,
+                            Utf8ToWide(type.class_name), L"Type", L"Type[" + std::to_wstring(i) + L"]",
+                            std::to_wstring(type.node_count) + L" TypeTree nodes", static_cast<uint64_t>(type.class_id));
+                    }
+                }
+            }
+            break;
+        case ItemKind::ObjectsFolder:
+            if (bundle != nullptr) {
+                ua_serialized_file_info info = {};
+                if (ua_bundle_get_serialized_file(bundle->context, data.fileIndex, &info) == UA_STATUS_OK) {
+                    for (uint32_t i = 0; i < info.object_count; ++i) {
+                        ua_object_info object = {};
+                        if (ua_serialized_file_get_object(bundle->context, data.fileIndex, i, &object) != UA_STATUS_OK) continue;
+                        add(ItemKind::Object, data.bundleId, data.fileIndex, i,
+                            Utf8ToWide(object.class_name), L"Object",
+                            L"pathID " + std::to_wstring(object.path_id),
+                            std::to_wstring(object.byte_size) + L" bytes" +
+                                (object.decoded ? L" | decoded" : L" | raw"),
+                            static_cast<uint64_t>(object.path_id));
+                    }
+                }
+            }
+            break;
+        case ItemKind::UnresolvedFolder:
+            for (const ExternalRef& ref : workspace_.GetExternals()) {
+                if (ref.resolved) continue;
+                const LoadedBundle* owner = workspace_.FindBundle(ref.bundleId);
+                add(ItemKind::External, ref.bundleId, ref.fileIndex, ref.externalIndex,
+                    Utf8ToWide(ref.path.c_str()), L"External",
+                    L"FileID " + std::to_wstring(ref.externalIndex + 1),
+                    owner != nullptr ? BaseName(owner->path) + L" | NOT LOADED" : L"NOT LOADED",
+                    ref.externalIndex);
+            }
+            break;
+        default:
+            break;
+    }
+    ApplyContentFilter(true);
+}
+
+void MainWindow::ApplyContentFilter(bool restoreSelection) {
+    if (hList_ == nullptr) return;
+    ViewState& state = viewStates_[activeViewKey_];
+    if (hSearch_ != nullptr) {
+        const int length = GetWindowTextLengthW(hSearch_);
+        std::wstring filter(static_cast<size_t>(std::max(0, length)) + 1, L'\\0');
+        if (length > 0) GetWindowTextW(hSearch_, filter.data(), length + 1);
+        filter.resize(static_cast<size_t>(std::max(0, length)));
+        state.filter = std::move(filter);
+    }
+    auto contains = [](const std::wstring& value, const std::wstring& needle) {
+        if (needle.empty()) return true;
+        return std::search(value.begin(), value.end(), needle.begin(), needle.end(),
+            [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }) != value.end();
+    };
+    visibleRows_.clear();
+    visibleRows_.reserve(contentRows_.size());
+    for (uint32_t i = 0; i < contentRows_.size(); ++i) {
+        const ListRow& row = contentRows_[i];
+        if (contains(row.name, state.filter) || contains(row.type, state.filter) ||
+            contains(row.identity, state.filter) || contains(row.state, state.filter)) {
+            visibleRows_.push_back(i);
+        }
+    }
+    const int column = state.sortColumn;
+    std::stable_sort(visibleRows_.begin(), visibleRows_.end(), [&](uint32_t left, uint32_t right) {
+        const ListRow& a = contentRows_[left];
+        const ListRow& b = contentRows_[right];
+        int compare = 0;
+        if (column == 0) compare = CompareStringOrdinal(a.name.c_str(), -1, b.name.c_str(), -1, TRUE) - CSTR_EQUAL;
+        else if (column == 1) compare = CompareStringOrdinal(a.type.c_str(), -1, b.type.c_str(), -1, TRUE) - CSTR_EQUAL;
+        else if (column == 2) compare = CompareStringOrdinal(a.identity.c_str(), -1, b.identity.c_str(), -1, TRUE) - CSTR_EQUAL;
+        else compare = CompareStringOrdinal(a.state.c_str(), -1, b.state.c_str(), -1, TRUE) - CSTR_EQUAL;
+        if (compare == 0) compare = a.sortValue < b.sortValue ? -1 : (a.sortValue > b.sortValue ? 1 : 0);
+        return state.ascending ? compare < 0 : compare > 0;
+    });
+    ListView_SetItemCountEx(hList_, static_cast<int>(visibleRows_.size()),
+                            LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+    if (restoreSelection) {
+        for (int i = 0; i < static_cast<int>(visibleRows_.size()); ++i) {
+            if (MakeRowIdentity(contentRows_[visibleRows_[i]]) == state.selectedIdentity &&
+                state.selectedIdentity != 0) {
+                ListView_SetItemState(hList_, i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                break;
+            }
+        }
+        if (!visibleRows_.empty()) {
+            ListView_EnsureVisible(hList_, std::min(state.topIndex, static_cast<int>(visibleRows_.size()) - 1), FALSE);
+        }
+    }
+    InvalidateRect(hList_, nullptr, FALSE);
+}
+
+void MainWindow::RefreshContentView(const TreeItemData& data) {
+    const bool isContainer = data.kind == ItemKind::Workspace || data.kind == ItemKind::Bundle ||
+        data.kind == ItemKind::SerializedFilesFolder || data.kind == ItemKind::SerializedFile ||
+        data.kind == ItemKind::ExternalsFolder || data.kind == ItemKind::TypesFolder ||
+        data.kind == ItemKind::ObjectsFolder || data.kind == ItemKind::UnresolvedFolder;
+    if (isContainer) {
+        BuildContentRows(data);
+        const ViewState& state = viewStates_[activeViewKey_];
+        if (hSearch_ != nullptr) SetWindowTextW(hSearch_, state.filter.c_str());
+        ApplyContentFilter(true);
+        return;
+    }
+    for (int i = 0; i < static_cast<int>(visibleRows_.size()); ++i) {
+        const ListRow& row = contentRows_[visibleRows_[i]];
+        if (row.kind == data.kind && row.bundleId == data.bundleId &&
+            row.fileIndex == data.fileIndex && row.index == data.index) {
+            ListView_SetItemState(hList_, i, LVIS_SELECTED | LVIS_FOCUSED,
+                                  LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_EnsureVisible(hList_, i, FALSE);
+            break;
+        }
+    }
+}
+
+void MainWindow::UpdateInspectorFromList(int rowIndex) {
+    if (rowIndex < 0 || static_cast<size_t>(rowIndex) >= visibleRows_.size()) return;
+    const ListRow& row = contentRows_[visibleRows_[rowIndex]];
+    TreeItemData data;
+    data.kind = row.kind;
+    data.bundleId = row.bundleId;
+    data.fileIndex = row.fileIndex;
+    data.index = row.index;
+    UpdateInspector(data);
+    ViewState& state = viewStates_[activeViewKey_];
+    state.selectedIdentity = MakeRowIdentity(row);
+    state.topIndex = std::max(0, ListView_GetTopIndex(hList_));
 }
 
 std::wstring MainWindow::BuildUnresolvedDetails() const {
@@ -1093,12 +1363,10 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             RECT client = {};
             GetClientRect(hwnd_, &client);
             FillRect(dc, &client, reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1));
-            if (splitterRect_.right > splitterRect_.left) {
-                RECT bar = splitterRect_;
-                bar.left += 1;
-                bar.right -= 1;
-                FillRect(dc, &bar, reinterpret_cast<HBRUSH>(COLOR_3DSHADOW + 1));
-            }
+            RECT leftBar = leftSplitterRect_; leftBar.left += 1; leftBar.right -= 1;
+            RECT rightBar = rightSplitterRect_; rightBar.left += 1; rightBar.right -= 1;
+            FillRect(dc, &leftBar, reinterpret_cast<HBRUSH>(COLOR_3DSHADOW + 1));
+            FillRect(dc, &rightBar, reinterpret_cast<HBRUSH>(COLOR_3DSHADOW + 1));
             EndPaint(hwnd_, &paint);
             return 0;
         }
@@ -1126,6 +1394,9 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 case kMenuViewCollapse:
                     CollapseAll();
                     return 0;
+                case kIdSearch:
+                    if (HIWORD(wParam) == EN_CHANGE) ApplyContentFilter(false);
+                    return 0;
                 case kMenuHelpAbout:
                     ShowAbout();
                     return 0;
@@ -1150,6 +1421,49 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 }
                 if (header->code == NM_DBLCLK || header->code == NM_RETURN) {
                     ActivateSelectedItem();
+                    return 0;
+                }
+            } else if (header->hwndFrom == hList_) {
+                if (header->code == LVN_GETDISPINFOW) {
+                    auto* info = reinterpret_cast<NMLVDISPINFOW*>(lParam);
+                    if (info->item.iItem >= 0 && static_cast<size_t>(info->item.iItem) < visibleRows_.size()) {
+                        const ListRow& row = contentRows_[visibleRows_[info->item.iItem]];
+                        const std::wstring* values[] = {&row.name, &row.type, &row.identity, &row.state};
+                        if ((info->item.mask & LVIF_TEXT) != 0 && info->item.iSubItem >= 0 && info->item.iSubItem < 4)
+                            info->item.pszText = const_cast<wchar_t*>(values[info->item.iSubItem]->c_str());
+                    }
+                    return 0;
+                }
+                if (header->code == LVN_ITEMCHANGED) {
+                    auto* change = reinterpret_cast<NMLISTVIEW*>(lParam);
+                    if ((change->uChanged & LVIF_STATE) != 0 &&
+                        (change->uNewState & LVIS_SELECTED) != 0 &&
+                        (change->uOldState & LVIS_SELECTED) == 0)
+                        UpdateInspectorFromList(change->iItem);
+                    return 0;
+                }
+                if (header->code == LVN_COLUMNCLICK) {
+                    auto* click = reinterpret_cast<NMLISTVIEW*>(lParam);
+                    ViewState& state = viewStates_[activeViewKey_];
+                    if (state.sortColumn == click->iSubItem) state.ascending = !state.ascending;
+                    else { state.sortColumn = click->iSubItem; state.ascending = true; }
+                    ApplyContentFilter(true);
+                    return 0;
+                }
+                if (header->code == NM_DBLCLK) {
+                    const int selected = ListView_GetNextItem(hList_, -1, LVNI_SELECTED);
+                    if (selected >= 0 && static_cast<size_t>(selected) < visibleRows_.size()) {
+                        const ListRow& row = contentRows_[visibleRows_[selected]];
+                        if (row.kind == ItemKind::External) {
+                            const ExternalRef* external = workspace_.FindExternal(row.bundleId, row.fileIndex, row.index);
+                            if (external != nullptr && external->resolved)
+                                JumpToSerializedFile(external->resolvedBundleId, external->resolvedFileIndex);
+                            else LocateTargetForExternal(row.bundleId, row.fileIndex, row.index);
+                        } else if (row.kind == ItemKind::SerializedFile) {
+                            const HTREEITEM item = FindTreeItem(ItemKind::SerializedFile, row.bundleId, row.fileIndex, 0);
+                            if (item != nullptr) { TreeView_SelectItem(hTree_, item); TreeView_EnsureVisible(hTree_, item); }
+                        }
+                    }
                     return 0;
                 }
             } else if (header->hwndFrom == hTabs_ && header->code == TCN_SELCHANGE) {
@@ -1178,8 +1492,13 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         case WM_LBUTTONDOWN: {
             POINT pt = {MouseX(lParam), MouseY(lParam)};
-            if (PtInRect(&splitterRect_, pt)) {
+            if (PtInRect(&leftSplitterRect_, pt)) {
                 draggingSplitter_ = true;
+                SetCapture(hwnd_);
+                return 0;
+            }
+            if (PtInRect(&rightSplitterRect_, pt)) {
+                draggingRightSplitter_ = true;
                 SetCapture(hwnd_);
                 return 0;
             }
@@ -1187,16 +1506,22 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         case WM_MOUSEMOVE: {
             if (draggingSplitter_) {
-                const int x = MouseX(lParam);
-                splitterWidth_ = x - static_cast<int>(treeRect_.left);
+                splitterWidth_ = MouseX(lParam) - static_cast<int>(treeRect_.left);
+                LayoutControls();
+                return 0;
+            }
+            if (draggingRightSplitter_) {
+                RECT client = {}; GetClientRect(hwnd_, &client);
+                inspectorWidth_ = static_cast<int>(client.right) - MouseX(lParam) - Scale(6);
                 LayoutControls();
                 return 0;
             }
             break;
         }
         case WM_LBUTTONUP: {
-            if (draggingSplitter_) {
+            if (draggingSplitter_ || draggingRightSplitter_) {
                 draggingSplitter_ = false;
+                draggingRightSplitter_ = false;
                 ReleaseCapture();
                 return 0;
             }
@@ -1204,13 +1529,14 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         case WM_CAPTURECHANGED:
             draggingSplitter_ = false;
+            draggingRightSplitter_ = false;
             return 0;
         case WM_SETCURSOR: {
             if (LOWORD(lParam) == HTCLIENT) {
                 POINT pt = {};
                 GetCursorPos(&pt);
                 ScreenToClient(hwnd_, &pt);
-                if (PtInRect(&splitterRect_, pt)) {
+                if (PtInRect(&leftSplitterRect_, pt) || PtInRect(&rightSplitterRect_, pt)) {
                     SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
                     return TRUE;
                 }
