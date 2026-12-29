@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace uagui {
@@ -41,6 +42,26 @@ private:
         UnresolvedFolder,
     };
 
+    struct ListRow {
+        ItemKind kind = ItemKind::Workspace;
+        uint32_t bundleId = 0;
+        uint32_t fileIndex = 0;
+        uint32_t index = 0;
+        std::wstring name;
+        std::wstring type;
+        std::wstring identity;
+        std::wstring state;
+        uint64_t sortValue = 0;
+    };
+
+    struct ViewState {
+        std::wstring filter;
+        int sortColumn = 0;
+        bool ascending = true;
+        int topIndex = 0;
+        uint64_t selectedIdentity = 0;
+    };
+
     struct TreeItemData {
         ItemKind kind = ItemKind::Workspace;
         uint32_t bundleId = 0;
@@ -66,6 +87,13 @@ private:
     void ActivateSelectedItem();
     void UpdateInspector(const TreeItemData& data);
     void ShowActiveTabContent();
+    void RefreshContentView(const TreeItemData& data);
+    void BuildContentRows(const TreeItemData& data);
+    void ApplyContentFilter(bool restoreSelection);
+    void SaveActiveViewState();
+    [[nodiscard]] uint64_t MakeViewKey(const TreeItemData& data) const noexcept;
+    [[nodiscard]] uint64_t MakeRowIdentity(const ListRow& row) const noexcept;
+    void UpdateInspectorFromList(int rowIndex);
     void UpdateTitleAndStatus();
 
     void OpenBundlesDialog();
@@ -94,6 +122,8 @@ private:
     HWND hEdit_ = nullptr;
     HWND hHexEdit_ = nullptr;
     HWND hStatus_ = nullptr;
+    HWND hSearch_ = nullptr;
+    HWND hList_ = nullptr;
     HWND hBtnOpen_ = nullptr;
     HWND hBtnReload_ = nullptr;
     HWND hBtnCollapse_ = nullptr;
@@ -112,8 +142,17 @@ private:
     RECT treeRect_{};
     RECT splitterRect_{};
     RECT tabsRect_{};
+    RECT listRect_{};
+    RECT leftSplitterRect_{};
+    RECT rightSplitterRect_{};
     bool draggingSplitter_ = false;
+    bool draggingRightSplitter_ = false;
     int splitterWidth_ = 0;
+    int inspectorWidth_ = 390;
+    uint64_t activeViewKey_ = 0;
+    std::vector<ListRow> contentRows_;
+    std::vector<uint32_t> visibleRows_;
+    std::unordered_map<uint64_t, ViewState> viewStates_;
     int dpi_ = 96;
 
     std::wstring detailsText_;
