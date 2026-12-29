@@ -797,7 +797,7 @@ void MainWindow::SaveActiveViewState() {
     }
     if (hSearch_ != nullptr) {
         const int length = GetWindowTextLengthW(hSearch_);
-        std::wstring filter(static_cast<size_t>(std::max(0, length)) + 1, L'\\0');
+        std::wstring filter(static_cast<size_t>(std::max(0, length)) + 1, L' ');
         if (length > 0) {
             GetWindowTextW(hSearch_, filter.data(), length + 1);
         }
@@ -893,13 +893,19 @@ void MainWindow::BuildContentRows(const TreeItemData& data) {
             if (bundle != nullptr) {
                 ua_serialized_file_info info = {};
                 if (ua_bundle_get_serialized_file(bundle->context, data.fileIndex, &info) == UA_STATUS_OK) {
+                    const uint32_t unresolved = UnresolvedTextForFile(data.bundleId, data.fileIndex).empty()
+                        ? 0u : static_cast<uint32_t>(std::wcstoul(
+                            UnresolvedTextForFile(data.bundleId, data.fileIndex).c_str(), nullptr, 10));
+                    const std::wstring dependencyState = unresolved != 0
+                        ? L"[!] " + std::to_wstring(unresolved) + L" unresolved externals | "
+                        : L"";
                     for (uint32_t i = 0; i < info.object_count; ++i) {
                         ua_object_info object = {};
                         if (ua_serialized_file_get_object(bundle->context, data.fileIndex, i, &object) != UA_STATUS_OK) continue;
                         add(ItemKind::Object, data.bundleId, data.fileIndex, i,
                             Utf8ToWide(object.class_name), L"Object",
                             L"pathID " + std::to_wstring(object.path_id),
-                            std::to_wstring(object.byte_size) + L" bytes" +
+                            dependencyState + std::to_wstring(object.byte_size) + L" bytes" +
                                 (object.decoded ? L" | decoded" : L" | raw"),
                             static_cast<uint64_t>(object.path_id));
                     }
@@ -927,7 +933,7 @@ void MainWindow::ApplyContentFilter(bool restoreSelection) {
     ViewState& state = viewStates_[activeViewKey_];
     if (hSearch_ != nullptr) {
         const int length = GetWindowTextLengthW(hSearch_);
-        std::wstring filter(static_cast<size_t>(std::max(0, length)) + 1, L'\\0');
+        std::wstring filter(static_cast<size_t>(std::max(0, length)) + 1, L' ');
         if (length > 0) GetWindowTextW(hSearch_, filter.data(), length + 1);
         filter.resize(static_cast<size_t>(std::max(0, length)));
         state.filter = std::move(filter);
