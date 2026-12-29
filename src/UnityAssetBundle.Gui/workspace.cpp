@@ -955,6 +955,34 @@ std::wstring Workspace::FormatObject(uint32_t bundleId, uint32_t fileIndex,
     return out.str();
 }
 
+
+std::wstring Workspace::FormatObjectFields(uint32_t bundleId, uint32_t fileIndex,
+                                           uint32_t objectIndex) const {
+    ua_context* context = ContextFor(bundleId);
+    if (context == nullptr) {
+        return L"Bundle is no longer loaded.";
+    }
+    ua_object_info object = {};
+    const ua_status objectStatus =
+        ua_serialized_file_get_object(context, fileIndex, objectIndex, &object);
+    if (objectStatus != UA_STATUS_OK) {
+        return L"ua_serialized_file_get_object failed: " + ApiError(context, objectStatus);
+    }
+    if (object.decoded == 0) {
+        return L"This object has no decoded TypeTree value. Raw bytes remain available in the Hex tab.";
+    }
+    char* dump = nullptr;
+    const ua_status status = ua_object_dump(context, fileIndex, object.path_id, 256, &dump);
+    if (status != UA_STATUS_OK) {
+        return L"ua_object_dump failed: " + ApiError(context, status);
+    }
+    const std::wstring result = Utf8ToWide(dump != nullptr ? dump : "");
+    if (dump != nullptr) {
+        ua_free(dump);
+    }
+    return result.empty() ? L"(decoded object contains no printable fields)" : result;
+}
+
 std::wstring Workspace::FormatObjectHex(uint32_t bundleId, uint32_t fileIndex,
                                         uint32_t objectIndex, size_t maxBytes) const {
     ua_context* context = ContextFor(bundleId);
