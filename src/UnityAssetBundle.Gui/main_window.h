@@ -147,6 +147,7 @@ private:
     RECT rightSplitterRect_{};
     bool draggingSplitter_ = false;
     bool draggingRightSplitter_ = false;
+    bool synchronizingListSelection_ = false;
     int splitterWidth_ = 0;
     int inspectorWidth_ = 390;
     uint64_t activeViewKey_ = 0;
