@@ -968,6 +968,7 @@ void MainWindow::ApplyContentFilter(bool restoreSelection) {
         if (compare == 0) compare = a.sortValue < b.sortValue ? -1 : (a.sortValue > b.sortValue ? 1 : 0);
         return state.ascending ? compare < 0 : compare > 0;
     });
+    synchronizingListSelection_ = true;
     ListView_SetItemState(hList_, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     ListView_SetItemCountEx(hList_, static_cast<int>(visibleRows_.size()),
                             LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
@@ -983,6 +984,7 @@ void MainWindow::ApplyContentFilter(bool restoreSelection) {
             ListView_EnsureVisible(hList_, std::min(state.topIndex, static_cast<int>(visibleRows_.size()) - 1), FALSE);
         }
     }
+    synchronizingListSelection_ = false;
     InvalidateRect(hList_, nullptr, FALSE);
 }
 
@@ -1002,8 +1004,10 @@ void MainWindow::RefreshContentView(const TreeItemData& data) {
         const ListRow& row = contentRows_[visibleRows_[i]];
         if (row.kind == data.kind && row.bundleId == data.bundleId &&
             row.fileIndex == data.fileIndex && row.index == data.index) {
+            synchronizingListSelection_ = true;
             ListView_SetItemState(hList_, i, LVIS_SELECTED | LVIS_FOCUSED,
                                   LVIS_SELECTED | LVIS_FOCUSED);
+            synchronizingListSelection_ = false;
             ListView_EnsureVisible(hList_, i, FALSE);
             break;
         }
@@ -1407,7 +1411,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     CollapseAll();
                     return 0;
                 case kIdSearch:
-                    if (HIWORD(wParam) == EN_CHANGE) ApplyContentFilter(false);
+                    if (HIWORD(wParam) == EN_CHANGE) ApplyContentFilter(true);
                     return 0;
                 case kMenuHelpAbout:
                     ShowAbout();
@@ -1448,7 +1452,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 }
                 if (header->code == LVN_ITEMCHANGED) {
                     auto* change = reinterpret_cast<NMLISTVIEW*>(lParam);
-                    if ((change->uChanged & LVIF_STATE) != 0 &&
+                    if (!synchronizingListSelection_ && (change->uChanged & LVIF_STATE) != 0 &&
                         (change->uNewState & LVIS_SELECTED) != 0 &&
                         (change->uOldState & LVIS_SELECTED) == 0)
                         UpdateInspectorFromList(change->iItem);
