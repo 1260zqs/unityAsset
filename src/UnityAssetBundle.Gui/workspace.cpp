@@ -872,9 +872,24 @@ std::wstring Workspace::FormatObjectsFolder(uint32_t bundleId, uint32_t fileInde
     if (ua_bundle_get_serialized_file(context, fileIndex, &sf) != UA_STATUS_OK) {
         return L"Cannot read SerializedFile info.";
     }
+    uint32_t unresolved = 0;
+    for (const ExternalRef& ref : externals_) {
+        if (ref.bundleId == bundleId && ref.fileIndex == fileIndex && !ref.resolved) {
+            ++unresolved;
+        }
+    }
+
     std::wostringstream out;
     out << L"Objects of SerializedFile [" << fileIndex << L"] " << Utf8ToWide(sf.node_path)
-        << L" (" << sf.object_count << L")\n\n";
+        << L" (" << sf.object_count << L")\n";
+    if (unresolved != 0) {
+        out << L"\n[WARNING] " << unresolved
+            << L" external dependencies are not loaded. Objects remain listed, but PPtr targets "
+               L"that use these FileIDs may be unavailable.\n"
+            << L"Object-level PPtr usage is not exposed by the current C API, so this warning is "
+               L"scoped to the SerializedFile, not individual objects.\n";
+    }
+    out << L"\n";
     for (uint32_t i = 0; i < sf.object_count; ++i) {
         ua_object_info object = {};
         if (ua_serialized_file_get_object(context, fileIndex, i, &object) != UA_STATUS_OK) {
@@ -906,10 +921,23 @@ std::wstring Workspace::FormatObject(uint32_t bundleId, uint32_t fileIndex,
     if (status != UA_STATUS_OK) {
         return L"ua_serialized_file_get_object failed: " + ApiError(context, status);
     }
+    uint32_t unresolved = 0;
+    for (const ExternalRef& ref : externals_) {
+        if (ref.bundleId == bundleId && ref.fileIndex == fileIndex && !ref.resolved) {
+            ++unresolved;
+        }
+    }
+
     std::wostringstream out;
     out << L"Object [" << objectIndex << L"] in SerializedFile [" << fileIndex << L"] "
-        << Utf8ToWide(sf.node_path) << L"\n"
-        << L"  pathID         : " << object.path_id << L"\n"
+        << Utf8ToWide(sf.node_path) << L"\n";
+    if (unresolved != 0) {
+        out << L"  dependency warning: " << unresolved
+            << L" external dependencies are not loaded; PPtr targets using those FileIDs may be "
+               L"unavailable. This is a SerializedFile-level warning, not a confirmed reference "
+               L"from this object.\n";
+    }
+    out << L"  pathID         : " << object.path_id << L"\n"
         << L"  className      : " << Utf8ToWide(object.class_name) << L"\n"
         << L"  classID        : " << object.class_id << L"\n"
         << L"  typeIndex      : " << object.type_index << L"\n"
