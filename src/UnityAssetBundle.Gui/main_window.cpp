@@ -45,8 +45,8 @@ constexpr int kMenuHelpAbout = 2021;
 constexpr WPARAM kEditTextLimit = 8u * 1024u * 1024u;
 constexpr size_t kHexDumpLimit = 4096;
 
-const wchar_t kHintFields[] = L"Select an Object in the tree to view its decoded fields.";
-const wchar_t kHintTypeTree[] = L"Select a Type or Object in the tree to view its TypeTree.";
+const wchar_t kHintFields[] = L"Select an Object in the content list or tree to view its decoded fields.";
+const wchar_t kHintTypeTree[] = L"Select a Type or Object in the content list or tree to view its TypeTree.";
 const wchar_t kHintHex[] = L"Select an Object in the tree to view its raw bytes.";
 
 int MouseX(LPARAM lParam) noexcept {
@@ -279,7 +279,7 @@ bool MainWindow::Initialize() {
     if (!CreateControls()) {
         return false;
     }
-    splitterWidth_ = Scale(460);
+    splitterWidth_ = Scale(245);
     LayoutControls();
 
     detailsText_ =
@@ -814,7 +814,7 @@ void MainWindow::BuildContentRows(const TreeItemData& data) {
     const LoadedBundle* bundle = data.bundleId != 0 ? workspace_.FindBundle(data.bundleId) : nullptr;
     auto add = [this](ItemKind kind, uint32_t bundleId, uint32_t fileIndex, uint32_t index,
                       std::wstring name, std::wstring type, std::wstring identity,
-                      std::wstring state, uint64_t sortValue = 0) {
+                      std::wstring state, int64_t sortValue = 0) {
         ListRow row;
         row.kind = kind;
         row.bundleId = bundleId;
@@ -886,7 +886,7 @@ void MainWindow::BuildContentRows(const TreeItemData& data) {
                         if (ua_serialized_file_get_type(bundle->context, data.fileIndex, i, &type) != UA_STATUS_OK) continue;
                         add(ItemKind::Type, data.bundleId, data.fileIndex, i,
                             Utf8ToWide(type.class_name), L"Type", L"Type[" + std::to_wstring(i) + L"]",
-                            std::to_wstring(type.node_count) + L" TypeTree nodes", static_cast<uint64_t>(type.class_id));
+                            std::to_wstring(type.node_count) + L" TypeTree nodes", static_cast<int64_t>(type.class_id));
                     }
                 }
             }
@@ -911,7 +911,7 @@ void MainWindow::BuildContentRows(const TreeItemData& data) {
                             L"pathID " + std::to_wstring(object.path_id),
                             dependencyState + std::to_wstring(object.byte_size) + L" bytes" +
                                 (object.decoded ? L" | decoded" : L" | raw"),
-                            static_cast<uint64_t>(object.path_id));
+                            static_cast<int64_t>(object.path_id));
                     }
                 }
             }
@@ -968,6 +968,7 @@ void MainWindow::ApplyContentFilter(bool restoreSelection) {
         if (compare == 0) compare = a.sortValue < b.sortValue ? -1 : (a.sortValue > b.sortValue ? 1 : 0);
         return state.ascending ? compare < 0 : compare > 0;
     });
+    ListView_SetItemState(hList_, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     ListView_SetItemCountEx(hList_, static_cast<int>(visibleRows_.size()),
                             LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
     if (restoreSelection) {
