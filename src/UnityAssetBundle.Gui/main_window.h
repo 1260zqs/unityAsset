@@ -51,7 +51,7 @@ private:
         std::wstring type;
         std::wstring identity;
         std::wstring state;
-        uint64_t sortValue = 0;
+        int64_t sortValue = 0;
     };
 
     struct ViewState {
