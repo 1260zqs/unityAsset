@@ -341,12 +341,12 @@ void MainWindow::LayoutControls() {
     treeRect_ = {margin, top, margin + splitterWidth_, bottom};
     leftSplitterRect_ = {treeRect_.right, top, treeRect_.right + splitter, bottom};
     listRect_ = {leftSplitterRect_.right, top,
-                 std::max(leftSplitterRect_.right, static_cast<int>(client.right) - margin - inspectorWidth_ - splitter),
+                 std::max(static_cast<int>(leftSplitterRect_.right), static_cast<int>(client.right) - margin - inspectorWidth_ - splitter),
                  bottom};
     rightSplitterRect_ = {listRect_.right, top, listRect_.right + splitter, bottom};
     splitterRect_ = leftSplitterRect_;
     tabsRect_ = {rightSplitterRect_.right, top,
-                 std::max(rightSplitterRect_.right, static_cast<int>(client.right) - margin), bottom};
+                 std::max(static_cast<int>(rightSplitterRect_.right), static_cast<int>(client.right) - margin), bottom};
 
     MoveWindow(hTree_, treeRect_.left, treeRect_.top,
                treeRect_.right - treeRect_.left, std::max(0L, treeRect_.bottom - treeRect_.top), TRUE);
@@ -920,7 +920,6 @@ void MainWindow::BuildContentRows(const TreeItemData& data) {
         default:
             break;
     }
-    ApplyContentFilter(true);
 }
 
 void MainWindow::ApplyContentFilter(bool restoreSelection) {
@@ -1074,7 +1073,7 @@ void MainWindow::UpdateInspector(const TreeItemData& data) {
             break;
         case ItemKind::Object:
             detailsText_ = workspace_.FormatObject(data.bundleId, data.fileIndex, data.index);
-            fieldsText_ = L"Fields view placeholder.";
+            fieldsText_ = workspace_.FormatObjectFields(data.bundleId, data.fileIndex, data.index);
             typeTreeText_ =
                 workspace_.FormatObjectTypeTree(data.bundleId, data.fileIndex, data.index);
             hexText_ = workspace_.FormatObjectHex(data.bundleId, data.fileIndex, data.index,
