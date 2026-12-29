@@ -1000,17 +1000,25 @@ void MainWindow::RefreshContentView(const TreeItemData& data) {
         ApplyContentFilter(true);
         return;
     }
-    for (int i = 0; i < static_cast<int>(visibleRows_.size()); ++i) {
-        const ListRow& row = contentRows_[visibleRows_[i]];
-        if (row.kind == data.kind && row.bundleId == data.bundleId &&
-            row.fileIndex == data.fileIndex && row.index == data.index) {
+
+    for (uint32_t rowIndex = 0; rowIndex < contentRows_.size(); ++rowIndex) {
+        const ListRow& row = contentRows_[rowIndex];
+        if (row.kind != data.kind || row.bundleId != data.bundleId ||
+            row.fileIndex != data.fileIndex || row.index != data.index) {
+            continue;
+        }
+        viewStates_[activeViewKey_].selectedIdentity = MakeRowIdentity(row);
+        for (int visibleIndex = 0; visibleIndex < static_cast<int>(visibleRows_.size()); ++visibleIndex) {
+            if (visibleRows_[visibleIndex] != rowIndex) continue;
             synchronizingListSelection_ = true;
-            ListView_SetItemState(hList_, i, LVIS_SELECTED | LVIS_FOCUSED,
+            ListView_SetItemState(hList_, visibleIndex, LVIS_SELECTED | LVIS_FOCUSED,
                                   LVIS_SELECTED | LVIS_FOCUSED);
             synchronizingListSelection_ = false;
-            ListView_EnsureVisible(hList_, i, FALSE);
+            ListView_EnsureVisible(hList_, visibleIndex, FALSE);
+            viewStates_[activeViewKey_].topIndex = std::max(0, ListView_GetTopIndex(hList_));
             break;
         }
+        break;
     }
 }
 
