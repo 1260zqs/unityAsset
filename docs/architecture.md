@@ -111,8 +111,19 @@ typed texture/audio/mesh exports and stream resolution are future work.
 
 - No smart pointers (ADR 0003). `ua_context` owns `AssetBundle*` with raw
   pointer `new`/`delete`; `AssetBundle` owns `ArchiveStorageReader*` with raw
-  pointer `new`/`delete`. All other ownership is by value (`std::vector`,
-  `std::string`, structs).
+  pointer `new`/`delete`. All other ownership is by value (`Buffer`,
+  `std::vector` for element lists, `std::string`, structs).
+- Byte buffers follow Unity's pointer + length convention (ADR 0006):
+  - Owned growable bytes live in `unityasset::Buffer` (`uint8_t* data_`,
+    `size_t size_`, `size_t capacity_`; `new[]`/`delete[]`; no
+    `std::vector<uint8_t>`).
+  - Non-owning memory parameters are raw pointer + length (for example
+    `DecompressArchiveData(type, const uint8_t* src, uint64_t srcSize,
+    void* dst, uint64_t dstSize, ...)`,
+    `SerializedFile::Parse(const uint8_t* data, size_t size, ...)`,
+    `NodeOverride { nodeIndex, const uint8_t* data, uint64_t size }`).
+  - Serialization helpers append to `Buffer&` or stream via an output helper;
+    no `std::vector<uint8_t>` is used anywhere in `src/` or `include/`.
 - Internal names follow Unity Editor names when they map directly (ADR 0002).
 - Strings returned through the C ABI are allocated with `malloc`, owned by the
   caller, and released with `ua_free`.
@@ -162,6 +173,7 @@ uncompressed container.
 include/unityasset/unityasset.h              public C ABI
 src/UnityAssetBundle/
   ArchiveError.h                             error kinds -> status mapping
+  Buffer.{h,cpp}                             owned byte buffer (raw ptr/size/capacity)
   Binary.h                                   big-endian container helpers
   ArchiveStorageHeader.{h,cpp}               UnityFS structures + serializers
   ArchiveStorageReader.{h,cpp}               UnityFS parse/decompress/extract

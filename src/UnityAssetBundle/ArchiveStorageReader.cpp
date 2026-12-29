@@ -125,17 +125,17 @@ void ArchiveStorageReader::Initialize() {
     directoryInfo_ = {};
     serializedHeaderSize_ = 0;
     headerSize_ = 0;
-    headerPadding_.clear();
+    headerPadding_.Clear();
     blocksInfoOffset_ = 0;
     dataOffset_ = 0;
     sourceDataLimit_ = 0;
-    decompressedBlocksInfo_.clear();
+    decompressedBlocksInfo_.Clear();
     uncompressedBlocksOffsets_.clear();
     compressedBlocksOffsets_.clear();
     totalUncompressedSize_ = 0;
     totalCompressedSize_ = 0;
     cachedBlockIndex_ = -1;
-    cachedBlockData_.clear();
+    cachedBlockData_.Clear();
 
     OpenInput();
     ReadHeader();
@@ -217,8 +217,7 @@ void ArchiveStorageReader::ReadHeader() {
     }
 
     const uint32_t compressionRaw = header_.flags & kArchiveFlagsCompressionTypeMask;
-    std::vector<uint8_t> stored =
-        ReadFileRange(blocksInfoOffset_, header_.compressedBlocksInfoSize);
+    Buffer stored = ReadFileRange(blocksInfoOffset_, header_.compressedBlocksInfoSize);
 
     if (compressionRaw == static_cast<uint32_t>(CompressionType::None)) {
         if (header_.compressedBlocksInfoSize != header_.uncompressedBlocksInfoSize) {
@@ -228,14 +227,16 @@ void ArchiveStorageReader::ReadHeader() {
         }
         decompressedBlocksInfo_ = std::move(stored);
     } else {
-        decompressedBlocksInfo_ = DecompressArchiveData(
-            static_cast<CompressionType>(compressionRaw), stored.data(), stored.size(),
-            header_.uncompressedBlocksInfoSize, "blocks info");
+        Buffer decompressed(static_cast<size_t>(header_.uncompressedBlocksInfoSize));
+        DecompressArchiveData(static_cast<CompressionType>(compressionRaw), stored.Data(),
+                              stored.Size(), decompressed.Data(), decompressed.Size(),
+                              "blocks info");
+        decompressedBlocksInfo_ = std::move(decompressed);
     }
 }
 
 void ArchiveStorageReader::ReadBlocksAndDirectory() {
-    ByteReader reader(decompressedBlocksInfo_.data(), decompressedBlocksInfo_.size());
+    ByteReader reader(decompressedBlocksInfo_.Data(), decompressedBlocksInfo_.Size());
 
     reader.ReadBytes(blocksInfo_.hash.data(), blocksInfo_.hash.size());
 
@@ -330,7 +331,7 @@ void ArchiveStorageReader::ReadBlocksAndDirectory() {
     }
 }
 
-std::vector<uint8_t> ArchiveStorageReader::ReadFileRange(uint64_t offset, uint64_t size) const {
+Buffer ArchiveStorageReader::ReadFileRange(uint64_t offset, uint64_t size) const {
     if (offset > fileSize_ || size > fileSize_ - offset) {
         ThrowFormatError("requested file range (offset " + std::to_string(offset) + ", size " +
                          std::to_string(size) + ") lies outside the file of size " +
@@ -341,13 +342,13 @@ std::vector<uint8_t> ArchiveStorageReader::ReadFileRange(uint64_t offset, uint64
         ThrowFormatError("requested file range is too large to read in one piece");
     }
     if (size == 0) {
-        return {};
+        return Buffer();
     }
 
-    std::vector<uint8_t> data(static_cast<size_t>(size));
+    Buffer data(static_cast<size_t>(size));
     input_.clear();
     input_.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-    input_.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(size));
+    input_.read(reinterpret_cast<char*>(data.Data()), static_cast<std::streamsize>(size));
     if (!input_ || static_cast<uint64_t>(input_.gcount()) != size) {
         ThrowIoError("failed to read " + std::to_string(size) + " bytes at offset " +
                      std::to_string(offset) + " from '" + PathToUtf8(path_) + "'");
@@ -364,9 +365,9 @@ void ArchiveStorageReader::CopyFileRangeTo(std::ostream& out, uint64_t offset,
     uint64_t copied = 0;
     while (copied < size) {
         const uint64_t chunk = std::min(kCopyChunkSize, size - copied);
-        const std::vector<uint8_t> bytes = ReadFileRange(offset + copied, chunk);
-        out.write(reinterpret_cast<const char*>(bytes.data()),
-                  static_cast<std::streamsize>(bytes.size()));
+        const Buffer bytes = ReadFileRange(offset + copied, chunk);
+        out.write(reinterpret_cast<const char*>(bytes.Data()),
+                  static_cast<std::streamsize>(bytes.Size()));
         if (!out) {
             ThrowIoError("failed to write output archive data");
         }
@@ -374,7 +375,7 @@ void ArchiveStorageReader::CopyFileRangeTo(std::ostream& out, uint64_t offset,
     }
 }
 
-const std::vector<uint8_t>& ArchiveStorageReader::ReadBlock(uint32_t blockIndex) const {
+const Buffer& ArchiveStorageReader::ReadBlock(uint32_t blockIndex) const {
     if (blockIndex >= blocksInfo_.blocks.size()) {
         ThrowFormatError("block index " + std::to_string(blockIndex) +
                          " is out of range (block count " +
@@ -406,7 +407,7 @@ const std::vector<uint8_t>& ArchiveStorageReader::ReadBlock(uint32_t blockIndex)
                          " lies outside the data area");
     }
 
-    std::vector<uint8_t> result;
+    Buffer result;
 
     if (type == CompressionType::None) {
         if (block.compressedSize != block.uncompressedSize) {
@@ -423,9 +424,10 @@ const std::vector<uint8_t>& ArchiveStorageReader::ReadBlock(uint32_t blockIndex)
         // streaming decompressor, so this shortcut is limited to chunk blocks.
         result = ReadFileRange(blockOffset, block.compressedSize);
     } else {
-        const std::vector<uint8_t> compressed = ReadFileRange(blockOffset, block.compressedSize);
-        result = DecompressArchiveData(type, compressed.data(), compressed.size(),
-                                       block.uncompressedSize, "data block");
+        const Buffer compressed = ReadFileRange(blockOffset, block.compressedSize);
+        result.Resize(static_cast<size_t>(block.uncompressedSize));
+        DecompressArchiveData(type, compressed.Data(), compressed.Size(), result.Data(),
+                              result.Size(), "data block");
     }
 
     cachedBlockIndex_ = static_cast<int64_t>(blockIndex);
@@ -433,7 +435,7 @@ const std::vector<uint8_t>& ArchiveStorageReader::ReadBlock(uint32_t blockIndex)
     return cachedBlockData_;
 }
 
-std::vector<uint8_t> ArchiveStorageReader::ReadNode(uint32_t nodeIndex) const {
+Buffer ArchiveStorageReader::ReadNode(uint32_t nodeIndex) const {
     const ArchiveStorageHeader::DirectoryInfo& directory = directoryInfo_;
     if (nodeIndex >= directory.nodes.size()) {
         ThrowFormatError("node index " + std::to_string(nodeIndex) +
@@ -443,7 +445,7 @@ std::vector<uint8_t> ArchiveStorageReader::ReadNode(uint32_t nodeIndex) const {
 
     const ArchiveStorageHeader::Node& node = directory.nodes[nodeIndex];
     if (node.size == 0) {
-        return {};
+        return Buffer();
     }
     if (node.size > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
         ThrowFormatError("node " + Quote(node.path) + " is too large for this process");
@@ -453,7 +455,7 @@ std::vector<uint8_t> ArchiveStorageReader::ReadNode(uint32_t nodeIndex) const {
         ThrowFormatError("node " + Quote(node.path) + " starts outside the block data");
     }
 
-    std::vector<uint8_t> output(static_cast<size_t>(node.size));
+    Buffer output(static_cast<size_t>(node.size));
 
     const auto next = std::upper_bound(uncompressedBlocksOffsets_.begin(),
                                        uncompressedBlocksOffsets_.end(), node.offset);
@@ -478,15 +480,15 @@ std::vector<uint8_t> ArchiveStorageReader::ReadNode(uint32_t nodeIndex) const {
         }
 
         const uint64_t withinBlock = position - blockStart;
-        const std::vector<uint8_t>& blockData = ReadBlock(static_cast<uint32_t>(blockIndex));
-        if (blockData.size() != static_cast<size_t>(blockEnd - blockStart)) {
+        const Buffer& blockData = ReadBlock(static_cast<uint32_t>(blockIndex));
+        if (blockData.Size() != static_cast<size_t>(blockEnd - blockStart)) {
             ThrowFormatError("data block " + std::to_string(blockIndex) +
                              " produced an unexpected size");
         }
 
         const uint64_t available = blockEnd - position;
         const uint64_t take = std::min(remaining, available);
-        std::memcpy(output.data() + outputPosition, blockData.data() + withinBlock,
+        std::memcpy(output.Data() + outputPosition, blockData.Data() + withinBlock,
                     static_cast<size_t>(take));
 
         position += take;

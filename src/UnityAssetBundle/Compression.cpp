@@ -155,37 +155,45 @@ bool LzmaDecompressor::DecompressMemory(const void* source, uint64_t& sourceSize
     return true;
 }
 
-std::vector<uint8_t> DecompressArchiveData(CompressionType type, const uint8_t* source,
-                                           size_t sourceSize, uint64_t uncompressedSize,
-                                           const char* what) {
+void DecompressArchiveData(CompressionType type, const uint8_t* source, uint64_t sourceSize,
+                           void* destination, uint64_t destinationSize, const char* what) {
     const std::string label = what != nullptr ? what : "archive data";
 
     if (type == CompressionType::None) {
-        if (sourceSize != uncompressedSize) {
+        if (sourceSize != destinationSize) {
             ThrowFormatError(label + ": uncompressed size mismatch (" +
                              std::to_string(sourceSize) + " stored, " +
-                             std::to_string(uncompressedSize) + " declared)");
+                             std::to_string(destinationSize) + " declared)");
         }
-        return std::vector<uint8_t>(source, source + sourceSize);
+        if (destinationSize != 0) {
+            if (source == nullptr || destination == nullptr) {
+                ThrowFormatError(label + ": null buffer passed for uncompressed data");
+            }
+            std::memcpy(destination, source, static_cast<size_t>(destinationSize));
+        }
+        return;
     }
 
-    if (uncompressedSize >= kLz4LegacyLimit) {
-        ThrowFormatError(label + ": uncompressed size " + std::to_string(uncompressedSize) +
+    if (destinationSize >= kLz4LegacyLimit) {
+        ThrowFormatError(label + ": uncompressed size " + std::to_string(destinationSize) +
                          " is too large for the decompressor");
     }
+    if ((source == nullptr && sourceSize != 0) ||
+        (destination == nullptr && destinationSize != 0)) {
+        ThrowFormatError(label + ": null buffer passed to decompressor");
+    }
 
-    std::vector<uint8_t> output(static_cast<size_t>(uncompressedSize));
-    uint64_t inSize = static_cast<uint64_t>(sourceSize);
-    uint64_t outSize = uncompressedSize;
+    uint64_t inSize = sourceSize;
+    uint64_t outSize = destinationSize;
     bool ok = false;
 
     switch (type) {
         case CompressionType::Lzma:
-            ok = LzmaDecompressor::DecompressMemory(source, inSize, output.data(), outSize);
+            ok = LzmaDecompressor::DecompressMemory(source, inSize, destination, outSize);
             break;
         case CompressionType::Lz4:
         case CompressionType::Lz4Hc:
-            ok = Lz4Decompressor::DecompressMemory(source, inSize, output.data(), outSize);
+            ok = Lz4Decompressor::DecompressMemory(source, inSize, destination, outSize);
             break;
         default:
             ThrowUnsupportedError(label + ": unsupported compression type " +
@@ -195,11 +203,10 @@ std::vector<uint8_t> DecompressArchiveData(CompressionType type, const uint8_t* 
     if (!ok) {
         ThrowFormatError(label + ": " + CompressionTypeName(type) + " decompression failed");
     }
-    if (outSize != uncompressedSize) {
+    if (outSize != destinationSize) {
         ThrowFormatError(label + ": decompressed " + std::to_string(outSize) +
-                         " bytes, expected " + std::to_string(uncompressedSize));
+                         " bytes, expected " + std::to_string(destinationSize));
     }
-    return output;
 }
 
 }  // namespace unityasset

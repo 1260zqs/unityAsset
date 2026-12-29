@@ -2,6 +2,7 @@
 
 #include "ArchiveError.h"
 #include "Binary.h"
+#include "Buffer.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -34,15 +35,21 @@ bool SameFile(const std::filesystem::path& left, const std::filesystem::path& ri
     return !ec && equivalent;
 }
 
-void WriteBytes(std::ofstream& out, const std::vector<uint8_t>& bytes) {
-    if (bytes.empty()) {
+void WriteBytes(std::ofstream& out, const uint8_t* data, uint64_t size) {
+    if (size == 0) {
         return;
     }
-    out.write(reinterpret_cast<const char*>(bytes.data()),
-              static_cast<std::streamsize>(bytes.size()));
+    if (size > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max())) {
+        ThrowIoError("output archive write is too large");
+    }
+    out.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
     if (!out) {
         ThrowIoError("failed to write output archive");
     }
+}
+
+void WriteBytes(std::ofstream& out, const Buffer& bytes) {
+    WriteBytes(out, bytes.Data(), bytes.Size());
 }
 
 void WriteZeros(std::ofstream& out, uint64_t count) {
@@ -57,11 +64,16 @@ void WriteZeros(std::ofstream& out, uint64_t count) {
     }
 }
 
-std::vector<uint8_t> SerializeHeader(const ArchiveStorageHeader::Header& header,
-                                     const std::vector<uint8_t>& padding) {
-    std::vector<uint8_t> bytes;
+Buffer MakeZeroBuffer(uint64_t size) {
+    Buffer buffer;
+    buffer.AppendZeros(static_cast<size_t>(size));
+    return buffer;
+}
+
+Buffer SerializeHeader(const ArchiveStorageHeader::Header& header, const Buffer& padding) {
+    Buffer bytes;
     ArchiveStorageHeader::WriteHeader(bytes, header);
-    bytes.insert(bytes.end(), padding.begin(), padding.end());
+    bytes.Append(padding);
     return bytes;
 }
 
@@ -126,9 +138,8 @@ void ArchiveStorageCreator::WritePreserved(const std::filesystem::path& outputPa
     }
 
     try {
-        const std::vector<uint8_t> headerBytes =
-            SerializeHeader(reader.header_, reader.headerPadding_);
-        if (headerBytes.size() != reader.headerSize_) {
+        const Buffer headerBytes = SerializeHeader(reader.header_, reader.headerPadding_);
+        if (headerBytes.Size() != reader.headerSize_) {
             ThrowFormatError("header serialization size mismatch");
         }
         WriteBytes(out, headerBytes);
@@ -185,26 +196,26 @@ void ArchiveStorageCreator::RepackUncompressed(const std::filesystem::path& outp
     const bool hasDirectory =
         (newHeader.flags & kArchiveFlagsBlocksAndDirectoryInfoCombined) != 0;
 
-    std::vector<uint8_t> blocksInfoBytes;
+    Buffer blocksInfoBytes;
     ArchiveStorageHeader::WriteBlocksInfo(blocksInfoBytes, newBlocks);
     if (hasDirectory) {
         ArchiveStorageHeader::WriteDirectoryInfo(blocksInfoBytes, reader.directoryInfo_);
     }
-    if (blocksInfoBytes.size() > kMaxBlocksInfoSerializedSize) {
+    if (blocksInfoBytes.Size() > kMaxBlocksInfoSerializedSize) {
         ThrowFormatError("rebuilt blocks info is too large for a 32-bit size field");
     }
 
-    newHeader.flags =
-        (newHeader.flags & ~kArchiveFlagsCompressionTypeMask) |
-        kArchiveFlagsBlocksAndDirectoryInfoCombined;
-    newHeader.compressedBlocksInfoSize = static_cast<uint32_t>(blocksInfoBytes.size());
-    newHeader.uncompressedBlocksInfoSize = static_cast<uint32_t>(blocksInfoBytes.size());
+    newHeader.flags = (newHeader.flags & ~kArchiveFlagsCompressionTypeMask) |
+                      kArchiveFlagsBlocksAndDirectoryInfoCombined;
+    newHeader.compressedBlocksInfoSize = static_cast<uint32_t>(blocksInfoBytes.Size());
+    newHeader.uncompressedBlocksInfoSize = static_cast<uint32_t>(blocksInfoBytes.Size());
 
     const bool atEnd = (newHeader.flags & kArchiveFlagsBlocksInfoAtTheEnd) != 0;
     const uint64_t headerSize = ArchiveStorageHeader::GetHeaderSize(newHeader);
     const uint64_t serializedHeaderSize = ArchiveStorageHeader::GetSerializedHeaderSize(newHeader);
     const uint64_t dataOffset = ArchiveStorageHeader::GetDataOffset(newHeader);
-    if (headerSize < serializedHeaderSize || dataOffset < headerSize + blocksInfoBytes.size()) {
+    if (headerSize < serializedHeaderSize ||
+        dataOffset < headerSize + static_cast<uint64_t>(blocksInfoBytes.Size())) {
         ThrowFormatError("cannot compute a valid layout for the repacked archive");
     }
 
@@ -212,14 +223,14 @@ void ArchiveStorageCreator::RepackUncompressed(const std::filesystem::path& outp
     if (!CheckedAdd(dataOffset, reader.totalUncompressedSize_, totalSize)) {
         ThrowFormatError("repacked archive size overflows a 64-bit value");
     }
-    if (atEnd && !CheckedAdd(totalSize, blocksInfoBytes.size(), totalSize)) {
+    if (atEnd && !CheckedAdd(totalSize, blocksInfoBytes.Size(), totalSize)) {
         ThrowFormatError("repacked archive size overflows a 64-bit value");
     }
     newHeader.size = totalSize;
 
     const uint64_t headerPaddingSize = headerSize - serializedHeaderSize;
-    std::vector<uint8_t> headerPadding(static_cast<size_t>(headerPaddingSize), 0);
-    const std::vector<uint8_t> headerBytes = SerializeHeader(newHeader, headerPadding);
+    const Buffer headerPadding = MakeZeroBuffer(headerPaddingSize);
+    const Buffer headerBytes = SerializeHeader(newHeader, headerPadding);
 
     std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
     if (!out) {
@@ -232,22 +243,18 @@ void ArchiveStorageCreator::RepackUncompressed(const std::filesystem::path& outp
         if (!atEnd) {
             WriteBytes(out, blocksInfoBytes);
             const uint64_t paddingSize =
-                dataOffset - headerSize - static_cast<uint64_t>(blocksInfoBytes.size());
+                dataOffset - headerSize - static_cast<uint64_t>(blocksInfoBytes.Size());
             WriteZeros(out, paddingSize);
         }
 
         for (uint32_t index = 0; index < static_cast<uint32_t>(newBlocks.blocks.size());
              ++index) {
-            const std::vector<uint8_t>& blockData = reader.ReadBlock(index);
-            if (blockData.size() != static_cast<size_t>(newBlocks.blocks[index].uncompressedSize)) {
+            const Buffer& blockData = reader.ReadBlock(index);
+            if (blockData.Size() != static_cast<size_t>(newBlocks.blocks[index].uncompressedSize)) {
                 ThrowFormatError("block " + std::to_string(index) +
                                  " decompressed to an unexpected size while repacking");
             }
-            out.write(reinterpret_cast<const char*>(blockData.data()),
-                      static_cast<std::streamsize>(blockData.size()));
-            if (!out) {
-                ThrowIoError("failed to write block data to output archive");
-            }
+            WriteBytes(out, blockData);
         }
 
         if (atEnd) {
@@ -276,16 +283,17 @@ void ArchiveStorageCreator::RepackUncompressed(
     const ArchiveStorageReader& reader = reader_;
     const std::vector<ArchiveStorageHeader::Node>& originalNodes = reader.directoryInfo_.nodes;
 
-    std::vector<const std::vector<uint8_t>*> replacements(originalNodes.size(), nullptr);
+    std::vector<const NodeOverride*> replacements(originalNodes.size(), nullptr);
     for (const NodeOverride& overrideEntry : overrides) {
-        if (overrideEntry.nodeIndex >= originalNodes.size() || overrideEntry.data == nullptr) {
-            ThrowInvalidArgumentError("node override references an invalid node index");
+        if (overrideEntry.nodeIndex >= originalNodes.size() ||
+            (overrideEntry.data == nullptr && overrideEntry.size != 0)) {
+            ThrowInvalidArgumentError("node override references an invalid node index or buffer");
         }
         if (replacements[overrideEntry.nodeIndex] != nullptr) {
             ThrowInvalidArgumentError("duplicate override for node " +
                                       std::to_string(overrideEntry.nodeIndex));
         }
-        replacements[overrideEntry.nodeIndex] = overrideEntry.data;
+        replacements[overrideEntry.nodeIndex] = &overrideEntry;
     }
 
     ArchiveStorageHeader::Header newHeader = reader.header_;
@@ -295,7 +303,7 @@ void ArchiveStorageCreator::RepackUncompressed(
     uint64_t dataTotal = 0;
     for (size_t i = 0; i < originalNodes.size(); ++i) {
         const uint64_t nodeSize = replacements[i] != nullptr
-                                      ? static_cast<uint64_t>(replacements[i]->size())
+                                      ? replacements[i]->size
                                       : static_cast<uint64_t>(originalNodes[i].size);
         newDirectory.nodes[i].offset = dataTotal;
         newDirectory.nodes[i].size = nodeSize;
@@ -321,21 +329,21 @@ void ArchiveStorageCreator::RepackUncompressed(
     newHeader.flags = (newHeader.flags & ~kArchiveFlagsCompressionTypeMask) |
                       kArchiveFlagsBlocksAndDirectoryInfoCombined;
 
-    std::vector<uint8_t> blocksInfoBytes;
+    Buffer blocksInfoBytes;
     ArchiveStorageHeader::WriteBlocksInfo(blocksInfoBytes, newBlocksInfo);
     ArchiveStorageHeader::WriteDirectoryInfo(blocksInfoBytes, newDirectory);
-    if (blocksInfoBytes.size() > kMaxBlocksInfoSerializedSize) {
+    if (blocksInfoBytes.Size() > kMaxBlocksInfoSerializedSize) {
         ThrowFormatError("rebuilt blocks info is too large for a 32-bit size field");
     }
-    newHeader.compressedBlocksInfoSize = static_cast<uint32_t>(blocksInfoBytes.size());
-    newHeader.uncompressedBlocksInfoSize = static_cast<uint32_t>(blocksInfoBytes.size());
+    newHeader.compressedBlocksInfoSize = static_cast<uint32_t>(blocksInfoBytes.Size());
+    newHeader.uncompressedBlocksInfoSize = static_cast<uint32_t>(blocksInfoBytes.Size());
 
     const bool atEnd = (newHeader.flags & kArchiveFlagsBlocksInfoAtTheEnd) != 0;
     const uint64_t headerSize = ArchiveStorageHeader::GetHeaderSize(newHeader);
     const uint64_t serializedHeaderSize = ArchiveStorageHeader::GetSerializedHeaderSize(newHeader);
     const uint64_t dataOffset = ArchiveStorageHeader::GetDataOffset(newHeader);
     if (headerSize < serializedHeaderSize ||
-        dataOffset < headerSize + static_cast<uint64_t>(blocksInfoBytes.size())) {
+        dataOffset < headerSize + static_cast<uint64_t>(blocksInfoBytes.Size())) {
         ThrowFormatError("cannot compute a valid layout for the repacked archive");
     }
 
@@ -343,14 +351,14 @@ void ArchiveStorageCreator::RepackUncompressed(
     if (!CheckedAdd(dataOffset, dataTotal, totalSize)) {
         ThrowFormatError("repacked archive size overflows a 64-bit value");
     }
-    if (atEnd && !CheckedAdd(totalSize, blocksInfoBytes.size(), totalSize)) {
+    if (atEnd && !CheckedAdd(totalSize, blocksInfoBytes.Size(), totalSize)) {
         ThrowFormatError("repacked archive size overflows a 64-bit value");
     }
     newHeader.size = totalSize;
 
     const uint64_t headerPaddingSize = headerSize - serializedHeaderSize;
-    std::vector<uint8_t> headerPadding(static_cast<size_t>(headerPaddingSize), 0);
-    const std::vector<uint8_t> headerBytes = SerializeHeader(newHeader, headerPadding);
+    const Buffer headerPadding = MakeZeroBuffer(headerPaddingSize);
+    const Buffer headerBytes = SerializeHeader(newHeader, headerPadding);
 
     const std::filesystem::path tempPath = MakeTempPath(outputPath);
     RemoveQuietly(tempPath);
@@ -366,31 +374,25 @@ void ArchiveStorageCreator::RepackUncompressed(
         if (!atEnd) {
             WriteBytes(out, blocksInfoBytes);
             const uint64_t paddingSize =
-                dataOffset - headerSize - static_cast<uint64_t>(blocksInfoBytes.size());
+                dataOffset - headerSize - static_cast<uint64_t>(blocksInfoBytes.Size());
             WriteZeros(out, paddingSize);
         }
 
         for (size_t i = 0; i < originalNodes.size(); ++i) {
-            const std::vector<uint8_t>* payload = replacements[i];
-            std::vector<uint8_t> loaded;
-            if (payload == nullptr) {
-                if (originalNodes[i].size == 0) {
-                    continue;
-                }
-                loaded = reader.ReadNode(static_cast<uint32_t>(i));
-                if (loaded.size() != originalNodes[i].size) {
-                    ThrowFormatError("node " + std::to_string(i) +
-                                     " decompressed to an unexpected size while repacking");
-                }
-                payload = &loaded;
+            const NodeOverride* replacement = replacements[i];
+            if (replacement != nullptr) {
+                WriteBytes(out, replacement->data, replacement->size);
+                continue;
             }
-            if (!payload->empty()) {
-                out.write(reinterpret_cast<const char*>(payload->data()),
-                          static_cast<std::streamsize>(payload->size()));
-                if (!out) {
-                    ThrowIoError("failed to write node data to output archive");
-                }
+            if (originalNodes[i].size == 0) {
+                continue;
             }
+            const Buffer loaded = reader.ReadNode(static_cast<uint32_t>(i));
+            if (loaded.Size() != originalNodes[i].size) {
+                ThrowFormatError("node " + std::to_string(i) +
+                                 " decompressed to an unexpected size while repacking");
+            }
+            WriteBytes(out, loaded);
         }
 
         if (atEnd) {

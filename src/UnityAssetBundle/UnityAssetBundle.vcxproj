@@ -97,6 +97,7 @@
     <ClInclude Include="ArchiveStorageReader.h" />
     <ClInclude Include="AssetBundle.h" />
     <ClInclude Include="Binary.h" />
+    <ClInclude Include="Buffer.h" />
     <ClInclude Include="Compression.h" />
     <ClInclude Include="SerializedFile.h" />
     <ClInclude Include="VersionData.h" />
@@ -111,6 +112,7 @@
     <ClCompile Include="ArchiveStorageHeader.cpp" />
     <ClCompile Include="ArchiveStorageReader.cpp" />
     <ClCompile Include="AssetBundle.cpp" />
+    <ClCompile Include="Buffer.cpp" />
     <ClCompile Include="Compression.cpp" />
     <ClCompile Include="SerializedFile.cpp" />
     <ClCompile Include="VersionData.cpp" />

@@ -92,7 +92,7 @@ uint64_t ArchiveStorageHeader::GetDirectoryInfoSize(const DirectoryInfo& directo
     return size;
 }
 
-void ArchiveStorageHeader::WriteHeader(std::vector<uint8_t>& out, const Header& header) {
+void ArchiveStorageHeader::WriteHeader(Buffer& out, const Header& header) {
     AppendCString(out, header.signature);
     AppendU32BE(out, header.version);
     AppendCString(out, header.unityVersion);
@@ -103,9 +103,8 @@ void ArchiveStorageHeader::WriteHeader(std::vector<uint8_t>& out, const Header& 
     AppendU32BE(out, header.flags);
 }
 
-void ArchiveStorageHeader::WriteBlocksInfo(std::vector<uint8_t>& out,
-                                           const BlocksInfo& blocksInfo) {
-    out.insert(out.end(), blocksInfo.hash.begin(), blocksInfo.hash.end());
+void ArchiveStorageHeader::WriteBlocksInfo(Buffer& out, const BlocksInfo& blocksInfo) {
+    out.Append(blocksInfo.hash.data(), blocksInfo.hash.size());
     if (blocksInfo.blocks.size() > std::numeric_limits<uint32_t>::max()) {
         ThrowFormatError("block count does not fit in a 32-bit field");
     }
@@ -117,8 +116,7 @@ void ArchiveStorageHeader::WriteBlocksInfo(std::vector<uint8_t>& out,
     }
 }
 
-void ArchiveStorageHeader::WriteDirectoryInfo(std::vector<uint8_t>& out,
-                                              const DirectoryInfo& directoryInfo) {
+void ArchiveStorageHeader::WriteDirectoryInfo(Buffer& out, const DirectoryInfo& directoryInfo) {
     if (directoryInfo.nodes.size() > std::numeric_limits<uint32_t>::max()) {
         ThrowFormatError("node count does not fit in a 32-bit field");
     }

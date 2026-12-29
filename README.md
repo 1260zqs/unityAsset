@@ -54,6 +54,11 @@ Editor names (`ArchiveStorageHeader`, `ArchiveStorageReader`,
 `ArchiveStorageCreator`, `SerializedFile`, `TypeTreeNode`, `Lz4Decompressor`,
 `LzmaDecompressor`). Raw pointers only; no smart pointers.
 
+Byte buffers follow Unity's convention: owned storage uses
+`unityasset::Buffer` (raw pointer, size, capacity; no `std::vector<uint8_t>`),
+and non-owning parameters use raw pointer + length
+(`const uint8_t* data, size_t size`, `void* dst, uint64_t size`, etc.).
+
 Not yet implemented: array resizing/object add/remove, stripped-TypeTree
 class schemas, compressed edited output (output is uncompressed), recomputing
 the blocks-info hash, legacy `UnityWeb`/`UnityRaw`/`UnityArchive` containers,
@@ -64,7 +69,7 @@ and Unity-load verification of edited bundles.
 | Path | Purpose |
 |---|---|
 | `include/unityasset/unityasset.h` | Public C ABI exposed by the DLL |
-| `src/UnityAssetBundle/` | DLL: archive header/reader/creator, `AssetBundle`, `SerializedFile`, generic TypeTree values, compression, version data |
+| `src/UnityAssetBundle/` | DLL: archive header/reader/creator, `Buffer`, `AssetBundle`, `SerializedFile`, generic TypeTree values, compression, version data |
 | `src/UnityAssetBundle.Cli/` | Console driver linked against the DLL import library |
 | `tests/` | Smoke, real-bundle round-trip and object edit/write-back tests |
 | `third_party/lzma/` | Public-domain LZMA decoder from the LZMA SDK |
@@ -167,3 +172,4 @@ gets a new branch and re-verified evidence/data.
 - [ADR 0003: Raw pointers and explicit ownership](docs/decisions/0003-raw-pointers.md)
 - [ADR 0004: Read-only game assets and workspace-local temp files](docs/decisions/0004-workspace-temp-and-readonly-assets.md)
 - [ADR 0005: AssetBundle session, object model and edited write-back](docs/decisions/0005-serialized-object-edit-writeback.md)
+- [ADR 0006: Byte buffer conventions (Buffer + raw pointer/length)](docs/decisions/0006-buffer-conventions.md)

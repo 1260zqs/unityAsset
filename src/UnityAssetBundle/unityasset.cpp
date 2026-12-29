@@ -21,7 +21,6 @@
 #include <string>
 #include <system_error>
 #include <utility>
-#include <vector>
 
 struct ua_context {
     std::string last_error;
@@ -347,16 +346,16 @@ UA_API ua_status ua_bundle_extract_node(const ua_context* context, uint32_t node
             return UA_STATUS_INVALID_ARGUMENT;
         }
 
-        const std::vector<uint8_t> data = context->bundle->GetArchive().ReadNode(node_index);
+        const unityasset::Buffer data = context->bundle->GetArchive().ReadNode(node_index);
 
         std::ofstream out(outputPath, std::ios::binary | std::ios::trunc);
         if (!out) {
             unityasset::ThrowIoError("cannot create output file '" +
                                      unityasset::PathToUtf8(outputPath) + "'");
         }
-        if (!data.empty()) {
-            out.write(reinterpret_cast<const char*>(data.data()),
-                      static_cast<std::streamsize>(data.size()));
+        if (!data.Empty()) {
+            out.write(reinterpret_cast<const char*>(data.Data()),
+                      static_cast<std::streamsize>(data.Size()));
             if (!out) {
                 unityasset::ThrowIoError("failed to write output file '" +
                                          unityasset::PathToUtf8(outputPath) + "'");

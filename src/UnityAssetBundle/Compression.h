@@ -2,9 +2,7 @@
 
 #include "ArchiveStorageHeader.h"
 
-#include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace unityasset {
 
@@ -29,10 +27,10 @@ public:
                                  void* destination, uint64_t& destinationSize);
 };
 
-// Decompresses archive data according to Unity's CompressionType values.
+// Decompresses archive data into a caller-provided buffer, following Unity's
+// IDecompressor::DecompressMemory convention (raw pointers + lengths).
 // Throws ArchiveError on malformed or unsupported input.
-std::vector<uint8_t> DecompressArchiveData(CompressionType type, const uint8_t* source,
-                                           size_t sourceSize, uint64_t uncompressedSize,
-                                           const char* what);
+void DecompressArchiveData(CompressionType type, const uint8_t* source, uint64_t sourceSize,
+                           void* destination, uint64_t destinationSize, const char* what);
 
 }  // namespace unityasset

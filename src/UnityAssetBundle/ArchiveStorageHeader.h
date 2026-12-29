@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Buffer.h"
+
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -101,9 +103,9 @@ public:
     // computed safely.
     [[nodiscard]] static uint64_t GetBlocksInfoOffsetChecked(const Header& header);
 
-    static void WriteHeader(std::vector<uint8_t>& out, const Header& header);
-    static void WriteBlocksInfo(std::vector<uint8_t>& out, const BlocksInfo& blocksInfo);
-    static void WriteDirectoryInfo(std::vector<uint8_t>& out, const DirectoryInfo& directoryInfo);
+    static void WriteHeader(Buffer& out, const Header& header);
+    static void WriteBlocksInfo(Buffer& out, const BlocksInfo& blocksInfo);
+    static void WriteDirectoryInfo(Buffer& out, const DirectoryInfo& directoryInfo);
 };
 
 [[nodiscard]] const char* CompressionTypeName(CompressionType type);

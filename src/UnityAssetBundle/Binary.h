@@ -1,13 +1,13 @@
 #pragma once
 
 #include "ArchiveError.h"
+#include "Buffer.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
-#include <vector>
 
 namespace unityasset {
 
@@ -57,9 +57,9 @@ public:
         }
     }
 
-    std::vector<uint8_t> ReadBytes(size_t size) {
+    Buffer ReadBytes(size_t size) {
         Require(size);
-        std::vector<uint8_t> result(data_ + pos_, data_ + pos_ + size);
+        Buffer result(data_ + pos_, size);
         pos_ += size;
         return result;
     }
@@ -93,26 +93,26 @@ private:
     size_t pos_ = 0;
 };
 
-inline void AppendU16BE(std::vector<uint8_t>& out, uint16_t value) {
-    out.push_back(static_cast<uint8_t>(value >> 8));
-    out.push_back(static_cast<uint8_t>(value));
+inline void AppendU16BE(Buffer& out, uint16_t value) {
+    out.AppendByte(static_cast<uint8_t>(value >> 8));
+    out.AppendByte(static_cast<uint8_t>(value));
 }
 
-inline void AppendU32BE(std::vector<uint8_t>& out, uint32_t value) {
-    out.push_back(static_cast<uint8_t>(value >> 24));
-    out.push_back(static_cast<uint8_t>(value >> 16));
-    out.push_back(static_cast<uint8_t>(value >> 8));
-    out.push_back(static_cast<uint8_t>(value));
+inline void AppendU32BE(Buffer& out, uint32_t value) {
+    out.AppendByte(static_cast<uint8_t>(value >> 24));
+    out.AppendByte(static_cast<uint8_t>(value >> 16));
+    out.AppendByte(static_cast<uint8_t>(value >> 8));
+    out.AppendByte(static_cast<uint8_t>(value));
 }
 
-inline void AppendU64BE(std::vector<uint8_t>& out, uint64_t value) {
+inline void AppendU64BE(Buffer& out, uint64_t value) {
     AppendU32BE(out, static_cast<uint32_t>(value >> 32));
     AppendU32BE(out, static_cast<uint32_t>(value));
 }
 
-inline void AppendCString(std::vector<uint8_t>& out, const std::string& value) {
-    out.insert(out.end(), value.begin(), value.end());
-    out.push_back(0);
+inline void AppendCString(Buffer& out, const std::string& value) {
+    out.Append(value.data(), value.size());
+    out.AppendByte(0);
 }
 
 }  // namespace unityasset

@@ -8,11 +8,12 @@
 
 namespace unityasset {
 
-// Replacement payload for one directory node. The pointed-to buffer must stay
-// alive for the duration of the repack call.
+// Replacement payload for one directory node, passed as Unity-style raw
+// pointer + length. The data must stay alive for the duration of the repack.
 struct NodeOverride {
     uint32_t nodeIndex = 0;
-    const std::vector<uint8_t>* data = nullptr;
+    const uint8_t* data = nullptr;
+    uint64_t size = 0;
 };
 
 // Writer layer named after ArchiveStorageCreator in

@@ -335,6 +335,39 @@ anchors.
   - `m_29_attack`: edit `Sprite.m_Name` on the 74-object file; reload shows
     edited name, Texture2D fields unchanged; 64 MiB `.resS` hash unchanged.
 
+### F-012: Unity buffer parameter conventions (used for ADR 0006)
+
+- **Question:** How does Unity pass and own byte buffers in the archive and
+  SerializedFile paths?
+- **Anchors:**
+  - `FileAccessor::Read` @ `0x141026660`
+  - `ArchiveStorageReader::Read` @ `0x141013d00`
+  - `SerializedFile::GetHeaderInfoFromData` @ `0x141293c00`
+  - `SerializedFile::ReadMetadata<0>` @ `0x141289e10`
+  - `Lz4Decompressor::DecompressMemory` @ `0x14100e960`
+  - `LzmaDecompressor::DecompressMemory` @ `0x14100e9e0`
+  - `CachedWriter::Write` @ `0x140ed2040`
+  - `SerializedFile::ExtractObjectData` @ `0x141292740`
+  - `SerializedFile::ReadHeader` @ `0x141297c60`
+  - `ArchiveStorageHeader::WriteHeader` / `WriteBlocksInfo` /
+    `WriteDirectoryInfo` (writer path, F-006)
+- **Observation:** Non-owning buffers are passed as raw pointer + length:
+  `FileAccessor::Read(UInt64, void*, UInt64*, FileReadFlags)`; archive
+  `Read(FileSize, UInt64, void*, UInt64*, FileReadFlags)`; metadata readers
+  take `const UInt8*` + `UInt64`; decompressors take `const void*` + input
+  size pointer and `void*` + output size pointer. Writers take
+  `const void*` + `UInt64` (`CachedWriter::Write`), and header writers write
+  directly through a `FileAccessor`. Owned growable byte storage in the
+  examined paths is Unity's `core::vector<char, 0>` (e.g.
+  `SerializedFile::ObjectData` buffer resized via
+  `core::vector<char,0>::resize_buffer_nocheck` and metadata buffer in
+  `SerializedFile::ReadHeader`), not `std::vector<uint8_t>`.
+- **Confidence:** Confirmed by decompilation.
+- **Test:** Project sources implement `unityasset::Buffer` for owned bytes
+  and raw pointer + length for non-owning parameters; `rg
+  "std::vector<uint8_t>" src include` returns zero matches, and all existing
+  tests pass unchanged.
+
 ## Writer limits and open items
 
 - The 16-byte blocks-info hash is preserved, not recomputed; its derivation

@@ -53,10 +53,10 @@ public:
     // Decompresses (or reads raw) one data block. The returned reference is
     // invalidated by the next ReadBlock call. Only the most recent block is
     // cached, so copy data before advancing to another block.
-    const std::vector<uint8_t>& ReadBlock(uint32_t blockIndex) const;
+    const Buffer& ReadBlock(uint32_t blockIndex) const;
 
     // Returns the complete uncompressed bytes of one directory node.
-    std::vector<uint8_t> ReadNode(uint32_t nodeIndex) const;
+    Buffer ReadNode(uint32_t nodeIndex) const;
 
 private:
     friend class ArchiveStorageCreator;
@@ -64,7 +64,7 @@ private:
     void OpenInput() const;
     void ReadHeader();
     void ReadBlocksAndDirectory();
-    [[nodiscard]] std::vector<uint8_t> ReadFileRange(uint64_t offset, uint64_t size) const;
+    [[nodiscard]] Buffer ReadFileRange(uint64_t offset, uint64_t size) const;
     void CopyFileRangeTo(std::ostream& out, uint64_t offset, uint64_t size) const;
     void CloseInputForReplace() const;
     void ReopenInputAfterReplace() const;
@@ -79,19 +79,19 @@ private:
 
     uint64_t serializedHeaderSize_ = 0;
     uint64_t headerSize_ = 0;
-    std::vector<uint8_t> headerPadding_;
+    Buffer headerPadding_;
     uint64_t blocksInfoOffset_ = 0;
     uint64_t dataOffset_ = 0;
     uint64_t sourceDataLimit_ = 0;
 
-    std::vector<uint8_t> decompressedBlocksInfo_;
+    Buffer decompressedBlocksInfo_;
     std::vector<uint64_t> uncompressedBlocksOffsets_;
     std::vector<uint64_t> compressedBlocksOffsets_;
     uint64_t totalUncompressedSize_ = 0;
     uint64_t totalCompressedSize_ = 0;
 
     mutable int64_t cachedBlockIndex_ = -1;
-    mutable std::vector<uint8_t> cachedBlockData_;
+    mutable Buffer cachedBlockData_;
 };
 
 }  // namespace unityasset

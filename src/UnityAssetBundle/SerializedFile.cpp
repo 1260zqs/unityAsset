@@ -58,31 +58,31 @@ uint64_t ReadU64(const uint8_t* data, bool bigEndian) {
            (static_cast<uint64_t>(ReadU32(data + 4, false)) << 32);
 }
 
-void AppendU16(std::vector<uint8_t>& out, uint16_t value, bool bigEndian) {
+void AppendU16(Buffer& out, uint16_t value, bool bigEndian) {
     if (bigEndian) {
-        out.push_back(static_cast<uint8_t>(value >> 8));
-        out.push_back(static_cast<uint8_t>(value));
+        out.AppendByte(static_cast<uint8_t>(value >> 8));
+        out.AppendByte(static_cast<uint8_t>(value));
     } else {
-        out.push_back(static_cast<uint8_t>(value));
-        out.push_back(static_cast<uint8_t>(value >> 8));
+        out.AppendByte(static_cast<uint8_t>(value));
+        out.AppendByte(static_cast<uint8_t>(value >> 8));
     }
 }
 
-void AppendU32(std::vector<uint8_t>& out, uint32_t value, bool bigEndian) {
+void AppendU32(Buffer& out, uint32_t value, bool bigEndian) {
     if (bigEndian) {
-        out.push_back(static_cast<uint8_t>(value >> 24));
-        out.push_back(static_cast<uint8_t>(value >> 16));
-        out.push_back(static_cast<uint8_t>(value >> 8));
-        out.push_back(static_cast<uint8_t>(value));
+        out.AppendByte(static_cast<uint8_t>(value >> 24));
+        out.AppendByte(static_cast<uint8_t>(value >> 16));
+        out.AppendByte(static_cast<uint8_t>(value >> 8));
+        out.AppendByte(static_cast<uint8_t>(value));
     } else {
-        out.push_back(static_cast<uint8_t>(value));
-        out.push_back(static_cast<uint8_t>(value >> 8));
-        out.push_back(static_cast<uint8_t>(value >> 16));
-        out.push_back(static_cast<uint8_t>(value >> 24));
+        out.AppendByte(static_cast<uint8_t>(value));
+        out.AppendByte(static_cast<uint8_t>(value >> 8));
+        out.AppendByte(static_cast<uint8_t>(value >> 16));
+        out.AppendByte(static_cast<uint8_t>(value >> 24));
     }
 }
 
-void AppendU64(std::vector<uint8_t>& out, uint64_t value, bool bigEndian) {
+void AppendU64(Buffer& out, uint64_t value, bool bigEndian) {
     if (bigEndian) {
         AppendU32(out, static_cast<uint32_t>(value >> 32), true);
         AppendU32(out, static_cast<uint32_t>(value), true);
@@ -92,11 +92,11 @@ void AppendU64(std::vector<uint8_t>& out, uint64_t value, bool bigEndian) {
     }
 }
 
-void AppendU32BE(std::vector<uint8_t>& out, uint32_t value) {
+void AppendU32BE(Buffer& out, uint32_t value) {
     AppendU32(out, value, true);
 }
 
-void AppendU64BE(std::vector<uint8_t>& out, uint64_t value) {
+void AppendU64BE(Buffer& out, uint64_t value) {
     AppendU64(out, value, true);
 }
 
@@ -161,9 +161,9 @@ public:
         }
     }
 
-    std::vector<uint8_t> ReadBytes(size_t count) {
+    Buffer ReadBytes(size_t count) {
         Require(count);
-        std::vector<uint8_t> result(data_ + position_, data_ + position_ + count);
+        Buffer result(data_ + position_, count);
         position_ += count;
         return result;
     }
@@ -480,9 +480,9 @@ public:
         }
     }
 
-    std::vector<uint8_t> ReadBytes(size_t count) {
+    Buffer ReadBytes(size_t count) {
         Require(count);
-        std::vector<uint8_t> result(data_ + position_, data_ + position_ + count);
+        Buffer result(data_ + position_, count);
         position_ += count;
         return result;
     }
@@ -516,16 +516,15 @@ public:
     [[nodiscard]] bool BigEndian() const noexcept { return bigEndian_; }
 
     void U32(uint32_t value) { AppendU32(bytes, value, bigEndian_); }
-    void Bytes(const std::vector<uint8_t>& data) {
-        bytes.insert(bytes.end(), data.begin(), data.end());
-    }
+    void Bytes(const Buffer& data) { bytes.Append(data); }
+    void Bytes(const uint8_t* data, size_t size) { bytes.Append(data, size); }
     void Align4() {
-        while ((bytes.size() & 3u) != 0) {
-            bytes.push_back(0);
+        while ((bytes.Size() & 3u) != 0) {
+            bytes.AppendByte(0);
         }
     }
 
-    std::vector<uint8_t> bytes;
+    Buffer bytes;
 
 private:
     bool bigEndian_;
@@ -569,14 +568,13 @@ void ReadValue(const TypeTreeNode& node, ValueReader& reader, ObjectValue& value
         value.kind = ValueKind::String;
         value.stringBytes = reader.ReadBytes(static_cast<size_t>(length));
         value.text.clear();
-        if (!value.stringBytes.empty()) {
-            const auto nul =
-                std::find(value.stringBytes.begin(), value.stringBytes.end(), uint8_t{0});
+        if (!value.stringBytes.Empty()) {
+            const uint8_t* begin = value.stringBytes.Data();
+            const size_t size = value.stringBytes.Size();
+            const uint8_t* nul = std::find(begin, begin + size, uint8_t{0});
             const size_t textLength =
-                nul != value.stringBytes.end()
-                    ? static_cast<size_t>(nul - value.stringBytes.begin())
-                    : value.stringBytes.size();
-            value.text.assign(reinterpret_cast<const char*>(value.stringBytes.data()), textLength);
+                nul != begin + size ? static_cast<size_t>(nul - begin) : size;
+            value.text.assign(reinterpret_cast<const char*>(begin), textLength);
         }
         value.stringDirty = false;
         if (arrayChild->AlignAfter()) {
@@ -632,7 +630,7 @@ void WriteValue(const TypeTreeNode& node, const ObjectValue& value, ValueWriter&
     PrimitiveInfo primitive{};
     if (GetPrimitiveInfo(node.type, primitive)) {
         if (value.kind != ValueKind::Primitive ||
-            value.primitiveBytes.size() != static_cast<size_t>(primitive.size)) {
+            value.primitiveBytes.Size() != static_cast<size_t>(primitive.size)) {
             ThrowFormatError("primitive value for field '" + node.name + "' has the wrong size");
         }
         writer.Bytes(value.primitiveBytes);
@@ -644,17 +642,18 @@ void WriteValue(const TypeTreeNode& node, const ObjectValue& value, ValueWriter&
         if (arrayChild == nullptr) {
             ThrowFormatError("string node '" + node.name + "' has no Array child");
         }
-        const std::vector<uint8_t>* raw = &value.stringBytes;
-        std::vector<uint8_t> generated;
+        const Buffer* raw = &value.stringBytes;
+        Buffer generated;
         if (value.stringDirty) {
-            generated.assign(value.text.begin(), value.text.end());
-            generated.push_back(0);
+            generated.Assign(reinterpret_cast<const uint8_t*>(value.text.data()),
+                             value.text.size());
+            generated.AppendByte(0);
             raw = &generated;
         }
-        if (raw->size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+        if (raw->Size() > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
             ThrowFormatError("string field '" + node.name + "' is too large to serialize");
         }
-        writer.U32(static_cast<uint32_t>(raw->size()));
+        writer.U32(static_cast<uint32_t>(raw->Size()));
         writer.Bytes(*raw);
         if (arrayChild->AlignAfter()) {
             writer.Align4();
@@ -686,7 +685,7 @@ void WriteValue(const TypeTreeNode& node, const ObjectValue& value, ValueWriter&
     }
 }
 
-uint64_t ReadRawUnsigned(const std::vector<uint8_t>& bytes, bool bigEndian, uint8_t size) {
+uint64_t ReadRawUnsigned(const Buffer& bytes, bool bigEndian, uint8_t size) {
     uint64_t value = 0;
     for (uint8_t i = 0; i < size; ++i) {
         const uint8_t byte = bigEndian ? bytes[i] : bytes[size - 1 - i];
@@ -724,10 +723,9 @@ std::string FormatDouble(double value) {
     return "0";
 }
 
-std::string FormatPrimitive(const TypeTreeNode& node, const std::vector<uint8_t>& bytes,
-                            bool bigEndian) {
+std::string FormatPrimitive(const TypeTreeNode& node, const Buffer& bytes, bool bigEndian) {
     PrimitiveInfo info{};
-    if (!GetPrimitiveInfo(node.type, info) || bytes.size() != static_cast<size_t>(info.size)) {
+    if (!GetPrimitiveInfo(node.type, info) || bytes.Size() != static_cast<size_t>(info.size)) {
         ThrowFormatError("invalid primitive value for field '" + node.name + "'");
     }
     const uint64_t raw = ReadRawUnsigned(bytes, bigEndian, info.size);
@@ -753,8 +751,8 @@ std::string FormatPrimitive(const TypeTreeNode& node, const std::vector<uint8_t>
     return std::string();
 }
 
-std::vector<uint8_t> EncodeUnsigned(uint64_t value, uint8_t size, bool bigEndian) {
-    std::vector<uint8_t> bytes(size);
+Buffer EncodeUnsigned(uint64_t value, uint8_t size, bool bigEndian) {
+    Buffer bytes(static_cast<size_t>(size));
     for (uint8_t i = 0; i < size; ++i) {
         const uint8_t shift = static_cast<uint8_t>((bigEndian ? (size - 1 - i) : i) * 8);
         bytes[i] = static_cast<uint8_t>(value >> shift);
@@ -762,8 +760,13 @@ std::vector<uint8_t> EncodeUnsigned(uint64_t value, uint8_t size, bool bigEndian
     return bytes;
 }
 
-std::vector<uint8_t> ParsePrimitive(const TypeTreeNode& node, const std::string& text,
-                                    bool bigEndian) {
+Buffer SingleByteBuffer(uint8_t value) {
+    Buffer bytes;
+    bytes.AppendByte(value);
+    return bytes;
+}
+
+Buffer ParsePrimitive(const TypeTreeNode& node, const std::string& text, bool bigEndian) {
     PrimitiveInfo info{};
     if (!GetPrimitiveInfo(node.type, info)) {
         ThrowInvalidArgumentError("field '" + node.name + "' is not a primitive");
@@ -777,10 +780,10 @@ std::vector<uint8_t> ParsePrimitive(const TypeTreeNode& node, const std::string&
             }
         }
         if (lowered == "true" || lowered == "1") {
-            return std::vector<uint8_t>{1};
+            return SingleByteBuffer(1);
         }
         if (lowered == "false" || lowered == "0") {
-            return std::vector<uint8_t>{0};
+            return SingleByteBuffer(0);
         }
         ThrowInvalidArgumentError("cannot parse '" + text + "' as bool for field '" + node.name + "'");
     }
@@ -1052,19 +1055,19 @@ ResolvedField ResolveField(const TypeTreeNode& root, ObjectValue& value,
     return {node, current};
 }
 
-void AppendI32(std::vector<uint8_t>& out, int32_t value, bool bigEndian) {
+void AppendI32(Buffer& out, int32_t value, bool bigEndian) {
     AppendU32(out, static_cast<uint32_t>(value), bigEndian);
 }
 
-void AppendI64(std::vector<uint8_t>& out, int64_t value, bool bigEndian) {
+void AppendI64(Buffer& out, int64_t value, bool bigEndian) {
     AppendU64(out, static_cast<uint64_t>(value), bigEndian);
 }
 
 }  // namespace
 
-SerializedFile SerializedFile::Parse(std::vector<uint8_t> bytes, std::string nodePath,
+SerializedFile SerializedFile::Parse(const uint8_t* data, size_t size, std::string nodePath,
                                      uint32_t nodeIndex) {
-    if (bytes.size() < 48) {
+    if (data == nullptr || size < 48) {
         ThrowFormatError("serialized file node '" + nodePath +
                          "' is smaller than the 48-byte header");
     }
@@ -1073,23 +1076,23 @@ SerializedFile SerializedFile::Parse(std::vector<uint8_t> bytes, std::string nod
     file.nodePath_ = std::move(nodePath);
     file.nodeIndex_ = nodeIndex;
 
-    std::memcpy(file.headerQ0_.data(), bytes.data(), file.headerQ0_.size());
-    file.version_ = ReadU32(bytes.data() + 8, true);
-    std::memcpy(file.headerU12_.data(), bytes.data() + 12, file.headerU12_.size());
-    const uint64_t metadataSize = ReadU64(bytes.data() + 16, true);
-    const uint64_t fileSize = ReadU64(bytes.data() + 24, true);
-    const uint64_t dataOffset = ReadU64(bytes.data() + 32, true);
-    std::memcpy(file.headerFlags64_.data(), bytes.data() + 40, file.headerFlags64_.size());
+    std::memcpy(file.headerQ0_.data(), data, file.headerQ0_.size());
+    file.version_ = ReadU32(data + 8, true);
+    std::memcpy(file.headerU12_.data(), data + 12, file.headerU12_.size());
+    const uint64_t metadataSize = ReadU64(data + 16, true);
+    const uint64_t fileSize = ReadU64(data + 24, true);
+    const uint64_t dataOffset = ReadU64(data + 32, true);
+    std::memcpy(file.headerFlags64_.data(), data + 40, file.headerFlags64_.size());
 
     if (file.version_ != kSupportedSerializedFileVersion) {
         ThrowUnsupportedError("serialized file node '" + file.nodePath_ + "' uses format version " +
                               std::to_string(file.version_) + "; this branch supports version " +
                               std::to_string(kSupportedSerializedFileVersion));
     }
-    if (fileSize != static_cast<uint64_t>(bytes.size())) {
+    if (fileSize != static_cast<uint64_t>(size)) {
         ThrowFormatError("serialized file node '" + file.nodePath_ + "' declares file size " +
-                         std::to_string(fileSize) + " but has " +
-                         std::to_string(bytes.size()) + " bytes");
+                         std::to_string(fileSize) + " but has " + std::to_string(size) +
+                         " bytes");
     }
     if (dataOffset < 48 || dataOffset > fileSize || metadataSize > dataOffset - 48) {
         ThrowFormatError("invalid serialized file layout (metadata size " +
@@ -1104,7 +1107,7 @@ SerializedFile SerializedFile::Parse(std::vector<uint8_t> bytes, std::string nod
     file.metadataBigEndian_ = (file.headerFlags64_[0] & 0xFFu) != 0;
     const bool bigEndian = file.metadataBigEndian_;
 
-    const uint8_t* metadataStart = bytes.data() + 48;
+    const uint8_t* metadataStart = data + 48;
     MetadataReader reader(metadataStart, static_cast<size_t>(metadataSize), bigEndian);
 
     file.unityVersion_ = reader.CString(1024);
@@ -1127,7 +1130,7 @@ SerializedFile SerializedFile::Parse(std::vector<uint8_t> bytes, std::string nod
     }
 
     const size_t prefixEnd = reader.Position();
-    file.metadataPrefix_.assign(metadataStart, metadataStart + prefixEnd);
+    file.metadataPrefix_.Assign(metadataStart, prefixEnd);
 
     const int32_t objectCount = reader.I32();
     if (objectCount < 0 || static_cast<uint32_t>(objectCount) > kMaxObjectCount) {
@@ -1192,16 +1195,16 @@ SerializedFile SerializedFile::Parse(std::vector<uint8_t> bytes, std::string nod
 
     file.userInformation_ = reader.CString(kMaxSerializedString);
 
-    file.metadataSuffix_.assign(metadataStart + suffixStart,
-                                metadataStart + static_cast<size_t>(metadataSize));
-    file.metadataPadding_.assign(bytes.begin() + static_cast<std::ptrdiff_t>(48 + metadataSize),
-                                 bytes.begin() + static_cast<std::ptrdiff_t>(dataOffset));
+    file.metadataSuffix_.Assign(metadataStart + suffixStart,
+                                static_cast<size_t>(metadataSize) - suffixStart);
+    file.metadataPadding_.Assign(
+        data + 48 + static_cast<size_t>(metadataSize),
+        static_cast<size_t>(dataOffset - 48 - metadataSize));
 
     for (ObjectData& object : file.objects_) {
         const size_t start = static_cast<size_t>(dataOffset + object.info.byteStart);
-        const size_t size = static_cast<size_t>(object.info.byteSize);
-        object.bytes.assign(bytes.begin() + static_cast<std::ptrdiff_t>(start),
-                            bytes.begin() + static_cast<std::ptrdiff_t>(start + size));
+        const size_t objectSize = static_cast<size_t>(object.info.byteSize);
+        object.bytes.Assign(data + start, objectSize);
     }
 
     file.DecodeAllObjects();
@@ -1238,7 +1241,7 @@ void SerializedFile::DecodeObject(ObjectData& object) const {
                          " has a TypeTree with multiple roots");
     }
 
-    ValueReader reader(object.bytes.data(), object.bytes.size(), metadataBigEndian_);
+    ValueReader reader(object.bytes.Data(), object.bytes.Size(), metadataBigEndian_);
     ObjectValue value;
     ReadValue(type.roots.front(), reader, value);
     if (reader.Remaining() != 0) {
@@ -1253,7 +1256,7 @@ void SerializedFile::DecodeObject(ObjectData& object) const {
     object.value = std::move(value);
 }
 
-std::vector<uint8_t> SerializedFile::EncodeObject(const ObjectData& object) const {
+Buffer SerializedFile::EncodeObject(const ObjectData& object) const {
     if (object.info.typeID >= types_.size()) {
         ThrowFormatError("object " + std::to_string(object.info.pathID) + " references type index " +
                          std::to_string(object.info.typeID) + " but the file has only " +
@@ -1296,13 +1299,13 @@ bool SerializedFile::HasDirtyObjects() const noexcept {
     return false;
 }
 
-std::vector<uint8_t> SerializedFile::Serialize() {
-    std::vector<uint8_t> data;
+Buffer SerializedFile::Serialize() {
+    Buffer data;
     size_t estimated = 0;
     for (const ObjectData& object : objects_) {
-        estimated += object.bytes.size() + 8;
+        estimated += object.bytes.Size() + 8;
     }
-    data.reserve(estimated);
+    data.Reserve(estimated);
 
     for (ObjectData& object : objects_) {
         if (object.dirty) {
@@ -1315,62 +1318,62 @@ std::vector<uint8_t> SerializedFile::Serialize() {
             }
             object.bytes = EncodeObject(object);
         }
-        if (object.bytes.size() > static_cast<size_t>(std::numeric_limits<uint32_t>::max())) {
+        if (object.bytes.Size() > static_cast<size_t>(std::numeric_limits<uint32_t>::max())) {
             ThrowFormatError("object " + std::to_string(object.info.pathID) +
                              " is too large for a 32-bit byteSize");
         }
-        while ((data.size() & 7u) != 0) {
-            data.push_back(0);
+        while ((data.Size() & 7u) != 0) {
+            data.AppendByte(0);
         }
-        object.info.byteStart = static_cast<uint64_t>(data.size());
-        object.info.byteSize = static_cast<uint32_t>(object.bytes.size());
-        data.insert(data.end(), object.bytes.begin(), object.bytes.end());
+        object.info.byteStart = static_cast<uint64_t>(data.Size());
+        object.info.byteSize = static_cast<uint32_t>(object.bytes.Size());
+        data.Append(object.bytes);
     }
 
-    std::vector<uint8_t> metadata = metadataPrefix_;
+    Buffer metadata(metadataPrefix_);
     AppendI32(metadata, static_cast<int32_t>(objects_.size()), metadataBigEndian_);
     for (const ObjectData& object : objects_) {
-        while ((metadata.size() & 3u) != 0) {
-            metadata.push_back(0);
+        while ((metadata.Size() & 3u) != 0) {
+            metadata.AppendByte(0);
         }
         AppendI64(metadata, object.info.pathID, metadataBigEndian_);
         AppendU64(metadata, object.info.byteStart, metadataBigEndian_);
         AppendU32(metadata, object.info.byteSize, metadataBigEndian_);
         AppendU32(metadata, object.info.typeID, metadataBigEndian_);
     }
-    metadata.insert(metadata.end(), metadataSuffix_.begin(), metadataSuffix_.end());
+    metadata.Append(metadataSuffix_);
 
-    const uint64_t newMetadataSize = static_cast<uint64_t>(metadata.size());
+    const uint64_t newMetadataSize = static_cast<uint64_t>(metadata.Size());
     if (newMetadataSize > std::numeric_limits<uint64_t>::max() - 48) {
         ThrowFormatError("serialized file metadata size overflows");
     }
     const uint64_t newDataOffset = (48 + newMetadataSize + 15) & ~uint64_t{15};
     const uint64_t paddingSize = newDataOffset - 48 - newMetadataSize;
 
-    std::vector<uint8_t> padding;
-    if (newMetadataSize == metadataSize_ && paddingSize == metadataPadding_.size()) {
+    Buffer padding;
+    if (newMetadataSize == metadataSize_ && paddingSize == metadataPadding_.Size()) {
         padding = metadataPadding_;
     } else {
-        padding.assign(static_cast<size_t>(paddingSize), 0);
+        padding.AppendZeros(static_cast<size_t>(paddingSize));
     }
 
-    if (data.size() > std::numeric_limits<uint64_t>::max() - newDataOffset) {
+    if (data.Size() > std::numeric_limits<uint64_t>::max() - newDataOffset) {
         ThrowFormatError("serialized file size overflows");
     }
-    const uint64_t newFileSize = newDataOffset + static_cast<uint64_t>(data.size());
+    const uint64_t newFileSize = newDataOffset + static_cast<uint64_t>(data.Size());
 
-    std::vector<uint8_t> output;
-    output.reserve(static_cast<size_t>(newFileSize));
-    output.insert(output.end(), headerQ0_.begin(), headerQ0_.end());
+    Buffer output;
+    output.Reserve(static_cast<size_t>(newFileSize));
+    output.Append(headerQ0_.data(), headerQ0_.size());
     AppendU32BE(output, version_);
-    output.insert(output.end(), headerU12_.begin(), headerU12_.end());
+    output.Append(headerU12_.data(), headerU12_.size());
     AppendU64BE(output, newMetadataSize);
     AppendU64BE(output, newFileSize);
     AppendU64BE(output, newDataOffset);
-    output.insert(output.end(), headerFlags64_.begin(), headerFlags64_.end());
-    output.insert(output.end(), metadata.begin(), metadata.end());
-    output.insert(output.end(), padding.begin(), padding.end());
-    output.insert(output.end(), data.begin(), data.end());
+    output.Append(headerFlags64_.data(), headerFlags64_.size());
+    output.Append(metadata);
+    output.Append(padding);
+    output.Append(data);
 
     metadataSize_ = newMetadataSize;
     dataOffset_ = newDataOffset;

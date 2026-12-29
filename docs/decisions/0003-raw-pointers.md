@@ -23,9 +23,9 @@ pointers and no smart pointers.
 - `AssetBundle` owns `ArchiveStorageReader* archive_` as a raw pointer:
   - `AssetBundle::Load` creates the reader with `new`, deletes it on failure,
     and otherwise keeps it; the `AssetBundle` destructor deletes it.
-- Parse results, byte buffers, `SerializedFile` objects and decoded
-  `ObjectValue` trees are value objects (`std::vector`, structs) with
-  automatic storage, not heap handles.
+- Parse results, byte buffers (`unityasset::Buffer`, see ADR 0006),
+  `SerializedFile` objects and decoded `ObjectValue` trees are value objects
+  with automatic storage, not heap handles.
 - Compression helpers are static methods / free functions; no polymorphic
   object with smart-pointer ownership is allocated for decompression.
 

@@ -1,8 +1,10 @@
 #pragma once
 
 #include "ArchiveError.h"
+#include "Buffer.h"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -41,8 +43,8 @@ enum class ValueKind {
 // serialized bytes are retained so unchanged objects re-encode exactly.
 struct ObjectValue {
     ValueKind kind = ValueKind::Struct;
-    std::vector<uint8_t> primitiveBytes;
-    std::vector<uint8_t> stringBytes;
+    Buffer primitiveBytes;
+    Buffer stringBytes;
     std::string text;
     bool stringDirty = false;
     // Struct fields (parallel to TypeTreeNode::children) or array elements.
@@ -73,7 +75,7 @@ public:
 
     struct ObjectData {
         ObjectInfo info;
-        std::vector<uint8_t> bytes;
+        Buffer bytes;
         ObjectValue value;
         bool decoded = false;
         bool dirty = false;
@@ -92,7 +94,9 @@ public:
         int64_t localIdentifier = 0;
     };
 
-    static SerializedFile Parse(std::vector<uint8_t> bytes, std::string nodePath,
+    // Takes a non-owning view (Unity-style pointer + size); parsed data is
+    // copied into owned Buffers inside the returned SerializedFile.
+    static SerializedFile Parse(const uint8_t* data, size_t size, std::string nodePath,
                                 uint32_t nodeIndex);
 
     [[nodiscard]] const std::string& GetNodePath() const noexcept { return nodePath_; }
@@ -122,7 +126,7 @@ public:
     // Rebuilds the serialized file from the current object bytes and value
     // trees. Dirty objects are re-encoded; other objects keep their raw bytes.
     // Updates ObjectInfo byteStart/byteSize to the new data layout.
-    std::vector<uint8_t> Serialize();
+    Buffer Serialize();
 
     // Field path access, e.g. "m_Name" or "m_Container[0].first".
     [[nodiscard]] std::string GetField(ObjectData& object, const std::string& fieldPath) const;
@@ -133,7 +137,7 @@ public:
 private:
     void DecodeAllObjects();
     void DecodeObject(ObjectData& object) const;
-    [[nodiscard]] std::vector<uint8_t> EncodeObject(const ObjectData& object) const;
+    [[nodiscard]] Buffer EncodeObject(const ObjectData& object) const;
 
     std::string nodePath_;
     uint32_t nodeIndex_ = 0;
@@ -155,9 +159,9 @@ private:
     // Raw metadata slices kept between the dynamic parts. Unity metadata is
     // [prefix][objectCount + object table][suffix]; only the object table is
     // rewritten when object data changes.
-    std::vector<uint8_t> metadataPrefix_;
-    std::vector<uint8_t> metadataSuffix_;
-    std::vector<uint8_t> metadataPadding_;
+    Buffer metadataPrefix_;
+    Buffer metadataSuffix_;
+    Buffer metadataPadding_;
 
     std::vector<SerializedType> types_;
     std::vector<SerializedType> refTypes_;

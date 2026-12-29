@@ -51,9 +51,10 @@ void AssetBundle::Load() {
             if (IsResourceNodePath(nodePath)) {
                 continue;
             }
-            std::vector<uint8_t> nodeBytes = reader->ReadNode(static_cast<uint32_t>(i));
+            const Buffer nodeBytes = reader->ReadNode(static_cast<uint32_t>(i));
             SerializedFile serializedFile =
-                SerializedFile::Parse(std::move(nodeBytes), nodePath, static_cast<uint32_t>(i));
+                SerializedFile::Parse(nodeBytes.Data(), nodeBytes.Size(), nodePath,
+                                      static_cast<uint32_t>(i));
             files.push_back(std::move(serializedFile));
         }
 
@@ -157,7 +158,7 @@ void AssetBundle::WriteRepacked(const std::filesystem::path& outputPath) {
 
     // Build all replacement buffers first; NodeOverride holds raw pointers
     // into blobs, so blobs must not reallocate after the pointers are taken.
-    std::vector<std::vector<uint8_t>> blobs;
+    std::vector<Buffer> blobs;
     std::vector<uint32_t> nodeIndices;
     blobs.reserve(serializedFiles_.size());
     nodeIndices.reserve(serializedFiles_.size());
@@ -174,7 +175,8 @@ void AssetBundle::WriteRepacked(const std::filesystem::path& outputPath) {
     for (size_t i = 0; i < blobs.size(); ++i) {
         NodeOverride overrideEntry;
         overrideEntry.nodeIndex = nodeIndices[i];
-        overrideEntry.data = &blobs[i];
+        overrideEntry.data = blobs[i].Data();
+        overrideEntry.size = static_cast<uint64_t>(blobs[i].Size());
         overrides.push_back(overrideEntry);
     }
 
