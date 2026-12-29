@@ -773,7 +773,7 @@ void MainWindow::ShowActiveTabContent() {
 }
 
 uint64_t MainWindow::MakeViewKey(const TreeItemData& data) const noexcept {
-    uint64_t value = static_cast<uint64_t>(data.kind);
+    uint64_t value = static_cast<uint64_t>(data.kind) + 1;
     value = (value * 0x9E3779B185EBCA87ull) ^ data.bundleId;
     value = (value * 0xC2B2AE3D27D4EB4Full) ^ data.fileIndex;
     return value;
@@ -1224,6 +1224,7 @@ void MainWindow::ReloadAllBundles() {
     SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     std::wstring errors;
     const uint32_t lastId = workspace_.ReloadAll(errors);
+    viewStates_.clear();
     SetCursor(LoadCursorW(nullptr, IDC_ARROW));
     RebuildTree(lastId, 0, lastId != 0);
     if (!errors.empty()) {
@@ -1233,6 +1234,7 @@ void MainWindow::ReloadAllBundles() {
 
 void MainWindow::CloseAllBundles() {
     workspace_.CloseAll();
+    viewStates_.clear();
     RebuildTree(0, 0, false);
 }
 
