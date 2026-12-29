@@ -47,7 +47,7 @@ $version = & $cli version
 if ($LASTEXITCODE -ne 0) {
     throw "version command failed with exit code $LASTEXITCODE"
 }
-if ($version -ne 'UnityAssetBundle 0.1.0-dev') {
+if ($version -ne 'UnityAssetBundle 0.2.0-dev') {
     throw "Unexpected version output: $version"
 }
 
@@ -82,8 +82,8 @@ try {
     } finally {
         $ErrorActionPreference = $previousErrorPreference
     }
-    if ($inspectCode -ne 4) {
-        throw "inspect on an existing file should exit 4 before parsing exists, got $inspectCode ($inspectOutput)"
+    if ($inspectCode -ne 5) {
+        throw "inspect on a malformed existing file should exit 5 (format error), got $inspectCode ($inspectOutput)"
     }
 } finally {
     Remove-Item -LiteralPath $tempBundle -Force -ErrorAction SilentlyContinue

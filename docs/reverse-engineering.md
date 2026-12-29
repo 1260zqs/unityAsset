@@ -20,6 +20,17 @@ Addresses in this repository are absolute IDA addresses at image base
 `0x140000000`. When reading IDB function starts directly, subtract the image
 base if RVA is required.
 
+## Workspace and read-only inputs
+
+- Real test bundles live at
+  `D:\work\DDSJ_IL2CPP_NeiWang2\斗道世界_Data\StreamingAssets\res` and are
+  **read-only input**. Never write, rename or delete anything there.
+- All generated bundles, extracted nodes, logs or temporary files must live
+  inside this workspace under gitignored paths (`artifacts/`, `.tmp/`,
+  `scratch/`, `build/`). See ADR 0004.
+- Bundle writes use `<output>.tmp` beside the requested output and replace the
+  destination afterwards; tests keep outputs under `artifacts/`.
+
 ## Rules of evidence
 
 1. **Primary evidence only.** A format claim is accepted from Unity Editor
@@ -81,8 +92,10 @@ When a finding is stable, promote the result to the relevant file under
 
 ## Initial anchor table
 
-These addresses were observed in the IDB's symbol table. Their semantics have
-**not** yet been confirmed by decompilation.
+These addresses were observed in the IDB's symbol table. The bundle-load and
+compression anchors have since been decompiled and recorded as findings
+F-001..F-007 in [the evidence log](evidence/2022.3.74f1/README.md). The
+SerializedFile and TypeTree anchors are the starting points for Milestone 2.
 
 | Role to confirm | Symbol (demangled) | Address |
 |---|---|---|

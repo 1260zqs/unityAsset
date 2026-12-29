@@ -6,7 +6,7 @@ explicitly marked **unverified** as an investigation lead.
 
 | Document | Layer | Status |
 |---|---|---|
-| [unityfs.md](unityfs.md) | Bundle container (`UnityFS`) | Not yet recovered |
+| [unityfs.md](unityfs.md) | Bundle container (`UnityFS`) | Confirmed for read/extract/preserved/repacked write-back; open items listed in that file |
 | [serialized-file.md](serialized-file.md) | SerializedFile metadata and objects | Not yet recovered |
 
 ## Status labels
@@ -16,4 +16,5 @@ explicitly marked **unverified** as an investigation lead.
 - **Observed** — seen in decompilation, not yet proven against fixture bytes.
 - **Confirmed** — reproduced by a fixture/test and written here with anchors.
 
-No format details are confirmed yet. Milestone 1 starts with `unityfs.md`.
+UnityFS findings F-001..F-007 are recorded in the evidence log. The next
+format work starts with `serialized-file.md`.

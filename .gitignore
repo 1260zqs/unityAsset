@@ -25,7 +25,10 @@
 *.lib
 *.obj
 
-# Test and tool output
+# Test and tool output (all generated files and temporary work live here)
 /artifacts/
+/.tmp/
+/scratch/
 /test-output/
+*.tmp
 *.log

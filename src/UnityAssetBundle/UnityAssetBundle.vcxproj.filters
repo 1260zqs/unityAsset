@@ -9,18 +9,66 @@
       <UniqueIdentifier>{2C9D6A7F-8B1C-4D6E-AF40-223344556677}</UniqueIdentifier>
       <Extensions>h;hh;hpp;hxx;hm;inl;inc;xsd</Extensions>
     </Filter>
+    <Filter Include="Third-Party">
+      <UniqueIdentifier>{4EBF8C91-AD3E-4F80-C162-445566778899}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="ArchiveStorageCreator.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ArchiveStorageHeader.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ArchiveStorageReader.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Compression.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="dllmain.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="unityasset.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\third_party\lzma\LzmaDec.c">
+      <Filter>Third-Party</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\include\unityasset\unityasset.h">
       <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ArchiveError.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ArchiveStorageCreator.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ArchiveStorageHeader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ArchiveStorageReader.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Binary.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Compression.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\lzma\7zTypes.h">
+      <Filter>Third-Party</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\lzma\Compiler.h">
+      <Filter>Third-Party</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\lzma\LzmaDec.h">
+      <Filter>Third-Party</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\third_party\lzma\Precomp.h">
+      <Filter>Third-Party</Filter>
     </ClInclude>
   </ItemGroup>
 </Project>

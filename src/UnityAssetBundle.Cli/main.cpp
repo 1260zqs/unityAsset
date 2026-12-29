@@ -9,11 +9,18 @@
 
 #include <Windows.h>
 
+#include <cstdint>
+#include <filesystem>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace {
+
+namespace fs = std::filesystem;
 
 constexpr int kExitOk = 0;
 constexpr int kExitInternal = 1;
@@ -25,13 +32,20 @@ constexpr int kExitFormatError = 5;
 void print_usage(std::ostream& out) {
     out << "Usage:\n"
            "  unityasset-cli version\n"
-           "  unityasset-cli inspect <bundle-path>\n"
+           "  unityasset-cli inspect <bundle>\n"
+           "  unityasset-cli extract <bundle> <output-dir>\n"
+           "  unityasset-cli rewrite <bundle> <output>\n"
+           "  unityasset-cli repack <bundle> <output>\n"
            "  unityasset-cli help\n"
            "\n"
            "Commands:\n"
            "  version   Print the UnityAssetBundle library version.\n"
-           "  inspect   Validate that a bundle can be opened. Format parsing is\n"
-           "            not implemented yet; existing files report not implemented.\n"
+           "  inspect   Print UnityFS header, block table and directory nodes.\n"
+           "  extract   Decompress every directory node into <output-dir>.\n"
+           "  rewrite   Write the bundle back using the preserved layout and\n"
+           "            original stored blocks info and block data.\n"
+           "  repack    Write the bundle back with uncompressed blocks and\n"
+           "            uncompressed blocks info.\n"
            "  help      Show this help text.\n";
 }
 
@@ -40,21 +54,30 @@ std::string wide_to_utf8(const wchar_t* text) {
         return std::string();
     }
 
-    const int size = WideCharToMultiByte(
-        CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, nullptr, 0, nullptr, nullptr);
+    const int size =
+        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, nullptr, 0, nullptr, nullptr);
     if (size <= 0) {
         return std::string();
     }
 
     std::string result(static_cast<std::size_t>(size), '\0');
-    if (WideCharToMultiByte(
-            CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, result.data(), size,
-            nullptr, nullptr) <= 0) {
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, result.data(), size, nullptr,
+                            nullptr) <= 0) {
         return std::string();
     }
 
     result.pop_back();
     return result;
+}
+
+std::string path_to_utf8(const fs::path& path) {
+    const std::u8string value = path.u8string();
+    return std::string(reinterpret_cast<const char*>(value.data()), value.size());
+}
+
+fs::path path_from_utf8_bytes(const std::string& value) {
+    const std::u8string text(reinterpret_cast<const char8_t*>(value.data()), value.size());
+    return fs::path(text);
 }
 
 int status_to_exit_code(ua_status status) {
@@ -72,6 +95,91 @@ int status_to_exit_code(ua_status status) {
         default:
             return kExitInternal;
     }
+}
+
+std::string hex_value(uint64_t value, int width) {
+    std::ostringstream out;
+    out << "0x" << std::hex << std::nouppercase << std::setw(width) << std::setfill('0') << value;
+    return out.str();
+}
+
+const char* compression_type_name(uint32_t type) {
+    switch (type) {
+        case 0:
+            return "none";
+        case 1:
+            return "LZMA";
+        case 2:
+            return "LZ4";
+        case 3:
+            return "LZ4HC";
+        default:
+            return "unknown";
+    }
+}
+
+std::string describe_archive_flags(uint32_t flags) {
+    const uint32_t compression = flags & 0x3Fu;
+    std::ostringstream out;
+    out << hex_value(flags, 8) << " (" << compression_type_name(compression);
+    if ((flags & 0x40u) != 0) {
+        out << ", blocks+directory combined";
+    }
+    if ((flags & 0x80u) != 0) {
+        out << ", blocks info at end";
+    } else {
+        out << ", blocks info at front";
+    }
+    if ((flags & 0x100u) != 0) {
+        out << ", old-web-plugin compat";
+    }
+    if ((flags & 0x200u) != 0) {
+        out << ", align data to 16";
+    }
+    const uint32_t unknown = flags & ~0x3FFu;
+    if (unknown != 0) {
+        out << ", unknown bits " << hex_value(unknown, 8);
+    }
+    out << ")";
+    return out.str();
+}
+
+std::string describe_block_flags(uint16_t flags) {
+    const uint32_t compression = flags & 0x3Fu;
+    std::ostringstream out;
+    out << hex_value(flags, 4) << " (" << compression_type_name(compression);
+    if ((flags & 0x40u) != 0) {
+        out << ", streamed";
+    }
+    const uint32_t unknown = flags & ~0x7Fu;
+    if (unknown != 0) {
+        out << ", unknown bits " << hex_value(unknown, 4);
+    }
+    out << ")";
+    return out.str();
+}
+
+bool open_bundle(ua_context* context, const std::string& path, const char* command,
+                 ua_status& out_status) {
+    out_status = ua_bundle_open(context, path.c_str());
+    if (out_status == UA_STATUS_OK) {
+        return true;
+    }
+    const char* error = ua_context_last_error(context);
+    std::cerr << command << ": "
+              << (error != nullptr && *error != '\0' ? error : ua_status_message(out_status))
+              << '\n';
+    return false;
+}
+
+int report_failure(ua_context* context, const char* command, ua_status status) {
+    const char* error = ua_context_last_error(context);
+    if (error != nullptr && *error != '\0') {
+        std::cerr << command << ": " << error << '\n';
+    } else {
+        std::cerr << command << ": " << ua_status_message(status) << '\n';
+    }
+    return status_to_exit_code(status);
 }
 
 int run_version() {
@@ -93,29 +201,294 @@ int run_inspect(int argc, wchar_t** argv) {
     }
 
     ua_context* context = nullptr;
-    const ua_status create_status = ua_context_create(&context);
-    if (create_status != UA_STATUS_OK) {
-        std::cerr << "inspect: " << ua_status_message(create_status) << '\n';
-        return status_to_exit_code(create_status);
+    ua_status status = ua_context_create(&context);
+    if (status != UA_STATUS_OK) {
+        std::cerr << "inspect: " << ua_status_message(status) << '\n';
+        return status_to_exit_code(status);
     }
 
-    const ua_status open_status = ua_bundle_open(context, path.c_str());
-    int exit_code = kExitOk;
-    if (open_status != UA_STATUS_OK) {
-        const char* error = ua_context_last_error(context);
-        std::cerr << "inspect: "
-                  << (error != nullptr && *error != '\0'
-                          ? error
-                          : ua_status_message(open_status))
-                  << '\n';
-        exit_code = status_to_exit_code(open_status);
+    int exitCode = kExitOk;
+    ua_status openStatus = UA_STATUS_INTERNAL_ERROR;
+    if (!open_bundle(context, path, "inspect", openStatus)) {
+        exitCode = status_to_exit_code(openStatus);
     } else {
-        std::cout << "opened bundle: " << path << '\n';
-        ua_bundle_close(context);
+        ua_bundle_info info = {};
+        status = ua_bundle_get_info(context, &info);
+        if (status != UA_STATUS_OK) {
+            exitCode = report_failure(context, "inspect", status);
+        } else {
+            std::cout << "Bundle: " << path << '\n'
+                      << "  signature: " << info.signature << '\n'
+                      << "  archive version: " << info.version << '\n'
+                      << "  unity version string: " << info.unity_version << '\n'
+                      << "  unity revision string: " << info.unity_revision << '\n'
+                      << "  declared size: " << info.declared_size
+                      << " (file size: " << info.file_size << ")\n"
+                      << "  flags: " << describe_archive_flags(info.flags) << '\n'
+                      << "  header size: " << info.header_size << '\n'
+                      << "  blocks info: offset=" << info.blocks_info_offset
+                      << ", stored=" << info.compressed_blocks_info_size
+                      << ", uncompressed=" << info.uncompressed_blocks_info_size
+                      << ", compression=" << compression_type_name(info.compression_type) << '\n'
+                      << "  data offset: " << info.data_offset << '\n'
+                      << "  blocks: " << info.block_count << " (uncompressed total="
+                      << info.total_uncompressed_size
+                      << ", stored total=" << info.total_compressed_size << ")\n";
+
+            for (uint32_t i = 0; i < info.block_count && exitCode == kExitOk; ++i) {
+                ua_block_info block = {};
+                status = ua_bundle_get_block(context, i, &block);
+                if (status != UA_STATUS_OK) {
+                    exitCode = report_failure(context, "inspect", status);
+                    break;
+                }
+                std::cout << "    [" << i << "] uncompressed=" << block.uncompressed_size
+                          << " stored=" << block.compressed_size << " flags="
+                          << describe_block_flags(block.flags) << '\n';
+            }
+
+            std::cout << "  nodes: " << info.node_count << '\n';
+            for (uint32_t i = 0; i < info.node_count && exitCode == kExitOk; ++i) {
+                ua_node_info node = {};
+                status = ua_bundle_get_node(context, i, &node);
+                if (status != UA_STATUS_OK) {
+                    exitCode = report_failure(context, "inspect", status);
+                    break;
+                }
+                std::cout << "    [" << i << "] offset=" << node.offset << " size=" << node.size
+                          << " flags=" << hex_value(node.flags, 8) << " path=" << node.path
+                          << '\n';
+            }
+        }
     }
 
     ua_context_destroy(context);
-    return exit_code;
+    return exitCode;
+}
+
+char upper_ascii(char value) {
+    return (value >= 'a' && value <= 'z') ? static_cast<char>(value - 'a' + 'A') : value;
+}
+
+bool is_reserved_device_name(const std::string& component) {
+    std::string base;
+    base.reserve(component.size());
+    for (const char value : component) {
+        if (value == '.') {
+            break;
+        }
+        base.push_back(upper_ascii(value));
+    }
+    if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL") {
+        return true;
+    }
+    if (base.size() == 4 && (base.rfind("COM", 0) == 0 || base.rfind("LPT", 0) == 0) &&
+        base[3] >= '1' && base[3] <= '9') {
+        return true;
+    }
+    return false;
+}
+
+bool sanitize_node_path(const std::string& raw, fs::path& relativePath, std::string& reason) {
+    if (raw.empty()) {
+        reason = "empty node path";
+        return false;
+    }
+
+    std::string normalized = raw;
+    for (char& value : normalized) {
+        if (value == '\\') {
+            value = '/';
+        }
+    }
+    if (normalized.front() == '/') {
+        reason = "absolute path";
+        return false;
+    }
+
+    fs::path result;
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t slash = normalized.find('/', start);
+        const std::size_t end = slash == std::string::npos ? normalized.size() : slash;
+        if (end == start) {
+            reason = "empty path component";
+            return false;
+        }
+
+        const std::string component = normalized.substr(start, end - start);
+        if (component == "." || component == "..") {
+            reason = "relative path component";
+            return false;
+        }
+        if (component.find(':') != std::string::npos) {
+            reason = "colon in path component";
+            return false;
+        }
+        if (component.back() == '.' || component.back() == ' ') {
+            reason = "component ends with a dot or space";
+            return false;
+        }
+        for (const char value : component) {
+            if (static_cast<unsigned char>(value) < 0x20) {
+                reason = "control character in path component";
+                return false;
+            }
+        }
+        if (is_reserved_device_name(component)) {
+            reason = "reserved Windows device name";
+            return false;
+        }
+
+        result /= path_from_utf8_bytes(component);
+        if (slash == std::string::npos) {
+            break;
+        }
+        start = slash + 1;
+        if (start == normalized.size()) {
+            reason = "trailing slash";
+            return false;
+        }
+    }
+
+    relativePath = result;
+    return true;
+}
+
+int run_extract(int argc, wchar_t** argv) {
+    if (argc != 4) {
+        std::cerr << "extract: expected <bundle> <output-dir>\n";
+        print_usage(std::cerr);
+        return kExitUsage;
+    }
+
+    const std::string bundlePath = wide_to_utf8(argv[2]);
+    if (bundlePath.empty()) {
+        std::cerr << "extract: bundle path is not valid Unicode\n";
+        return kExitUsage;
+    }
+    const fs::path outputDir(argv[3]);
+
+    ua_context* context = nullptr;
+    ua_status status = ua_context_create(&context);
+    if (status != UA_STATUS_OK) {
+        std::cerr << "extract: " << ua_status_message(status) << '\n';
+        return status_to_exit_code(status);
+    }
+
+    int exitCode = kExitOk;
+    ua_status openStatus = UA_STATUS_INTERNAL_ERROR;
+    if (!open_bundle(context, bundlePath, "extract", openStatus)) {
+        exitCode = status_to_exit_code(openStatus);
+    } else {
+        ua_bundle_info info = {};
+        status = ua_bundle_get_info(context, &info);
+        if (status != UA_STATUS_OK) {
+            exitCode = report_failure(context, "extract", status);
+        } else {
+            std::error_code ec;
+            fs::create_directories(outputDir, ec);
+            if (ec || !fs::is_directory(outputDir, ec)) {
+                std::cerr << "extract: cannot create output directory '"
+                          << path_to_utf8(outputDir) << "'"
+                          << (ec ? ": " + ec.message() : std::string()) << '\n';
+                exitCode = kExitIoError;
+            }
+
+            for (uint32_t i = 0; i < info.node_count && exitCode == kExitOk; ++i) {
+                ua_node_info node = {};
+                status = ua_bundle_get_node(context, i, &node);
+                if (status != UA_STATUS_OK) {
+                    exitCode = report_failure(context, "extract", status);
+                    break;
+                }
+
+                fs::path relativePath;
+                std::string reason;
+                if (!sanitize_node_path(node.path, relativePath, reason)) {
+                    std::cerr << "extract: unsafe node path at index " << i << " ('" << node.path
+                              << "'): " << reason << '\n';
+                    exitCode = kExitFormatError;
+                    break;
+                }
+
+                const fs::path target = outputDir / relativePath;
+                const fs::path parent = target.parent_path();
+                if (!parent.empty()) {
+                    ec.clear();
+                    fs::create_directories(parent, ec);
+                    if (ec) {
+                        std::cerr << "extract: cannot create directory '"
+                                  << path_to_utf8(parent) << "': " << ec.message() << '\n';
+                        exitCode = kExitIoError;
+                        break;
+                    }
+                }
+
+                const std::string targetUtf8 = path_to_utf8(target);
+                status = ua_bundle_extract_node(context, i, targetUtf8.c_str());
+                if (status != UA_STATUS_OK) {
+                    exitCode = report_failure(context, "extract", status);
+                    break;
+                }
+            }
+
+            if (exitCode == kExitOk) {
+                std::cout << "extracted " << info.node_count << " node(s) from " << bundlePath
+                          << " to " << path_to_utf8(outputDir) << '\n';
+            }
+        }
+    }
+
+    ua_context_destroy(context);
+    return exitCode;
+}
+
+int run_write(int argc, wchar_t** argv, bool repack) {
+    const char* command = repack ? "repack" : "rewrite";
+    if (argc != 4) {
+        std::cerr << command << ": expected <bundle> <output>\n";
+        print_usage(std::cerr);
+        return kExitUsage;
+    }
+
+    const std::string bundlePath = wide_to_utf8(argv[2]);
+    const std::string outputPath = wide_to_utf8(argv[3]);
+    if (bundlePath.empty() || outputPath.empty()) {
+        std::cerr << command << ": path is not valid Unicode\n";
+        return kExitUsage;
+    }
+
+    ua_context* context = nullptr;
+    ua_status status = ua_context_create(&context);
+    if (status != UA_STATUS_OK) {
+        std::cerr << command << ": " << ua_status_message(status) << '\n';
+        return status_to_exit_code(status);
+    }
+
+    int exitCode = kExitOk;
+    ua_status openStatus = UA_STATUS_INTERNAL_ERROR;
+    if (!open_bundle(context, bundlePath, command, openStatus)) {
+        exitCode = status_to_exit_code(openStatus);
+    } else {
+        status = ua_bundle_write(context, outputPath.c_str(),
+                                 repack ? UA_WRITE_REPACK : UA_WRITE_PRESERVE);
+        if (status != UA_STATUS_OK) {
+            exitCode = report_failure(context, command, status);
+        } else {
+            std::error_code ec;
+            const uint64_t outputSize = fs::file_size(fs::path(argv[3]), ec);
+            std::cout << (repack ? "repacked " : "rewrote ") << bundlePath << " -> "
+                      << outputPath << " (" << (repack ? "uncompressed" : "preserved");
+            if (!ec) {
+                std::cout << ", " << outputSize << " bytes";
+            }
+            std::cout << ")\n";
+        }
+    }
+
+    ua_context_destroy(context);
+    return exitCode;
 }
 
 }  // namespace
@@ -143,6 +516,15 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (command == L"inspect") {
         return run_inspect(argc, argv);
+    }
+    if (command == L"extract") {
+        return run_extract(argc, argv);
+    }
+    if (command == L"rewrite") {
+        return run_write(argc, argv, false);
+    }
+    if (command == L"repack") {
+        return run_write(argc, argv, true);
     }
 
     std::cerr << "unknown command\n";
