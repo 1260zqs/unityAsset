@@ -271,4 +271,147 @@ void ArchiveStorageCreator::RepackUncompressed(const std::filesystem::path& outp
     ReplaceOutput(tempPath, outputPath);
 }
 
+void ArchiveStorageCreator::RepackUncompressed(
+    const std::filesystem::path& outputPath, const std::vector<NodeOverride>& overrides) const {
+    const ArchiveStorageReader& reader = reader_;
+    const std::vector<ArchiveStorageHeader::Node>& originalNodes = reader.directoryInfo_.nodes;
+
+    std::vector<const std::vector<uint8_t>*> replacements(originalNodes.size(), nullptr);
+    for (const NodeOverride& overrideEntry : overrides) {
+        if (overrideEntry.nodeIndex >= originalNodes.size() || overrideEntry.data == nullptr) {
+            ThrowInvalidArgumentError("node override references an invalid node index");
+        }
+        if (replacements[overrideEntry.nodeIndex] != nullptr) {
+            ThrowInvalidArgumentError("duplicate override for node " +
+                                      std::to_string(overrideEntry.nodeIndex));
+        }
+        replacements[overrideEntry.nodeIndex] = overrideEntry.data;
+    }
+
+    ArchiveStorageHeader::Header newHeader = reader.header_;
+    ArchiveStorageHeader::DirectoryInfo newDirectory;
+    newDirectory.nodes = originalNodes;
+
+    uint64_t dataTotal = 0;
+    for (size_t i = 0; i < originalNodes.size(); ++i) {
+        const uint64_t nodeSize = replacements[i] != nullptr
+                                      ? static_cast<uint64_t>(replacements[i]->size())
+                                      : static_cast<uint64_t>(originalNodes[i].size);
+        newDirectory.nodes[i].offset = dataTotal;
+        newDirectory.nodes[i].size = nodeSize;
+        if (!CheckedAdd(dataTotal, nodeSize, dataTotal)) {
+            ThrowFormatError("repacked directory nodes exceed 64-bit offsets");
+        }
+    }
+
+    constexpr uint64_t kBlockChunkSize = 64ull * 1024 * 1024;
+    ArchiveStorageHeader::BlocksInfo newBlocksInfo = reader.blocksInfo_;
+    newBlocksInfo.blocks.clear();
+    uint64_t remaining = dataTotal;
+    while (remaining > 0) {
+        const uint64_t chunk = std::min(kBlockChunkSize, remaining);
+        ArchiveStorageHeader::StorageBlock block;
+        block.uncompressedSize = static_cast<uint32_t>(chunk);
+        block.compressedSize = static_cast<uint32_t>(chunk);
+        block.flags = 0;
+        newBlocksInfo.blocks.push_back(block);
+        remaining -= chunk;
+    }
+
+    newHeader.flags = (newHeader.flags & ~kArchiveFlagsCompressionTypeMask) |
+                      kArchiveFlagsBlocksAndDirectoryInfoCombined;
+
+    std::vector<uint8_t> blocksInfoBytes;
+    ArchiveStorageHeader::WriteBlocksInfo(blocksInfoBytes, newBlocksInfo);
+    ArchiveStorageHeader::WriteDirectoryInfo(blocksInfoBytes, newDirectory);
+    if (blocksInfoBytes.size() > kMaxBlocksInfoSerializedSize) {
+        ThrowFormatError("rebuilt blocks info is too large for a 32-bit size field");
+    }
+    newHeader.compressedBlocksInfoSize = static_cast<uint32_t>(blocksInfoBytes.size());
+    newHeader.uncompressedBlocksInfoSize = static_cast<uint32_t>(blocksInfoBytes.size());
+
+    const bool atEnd = (newHeader.flags & kArchiveFlagsBlocksInfoAtTheEnd) != 0;
+    const uint64_t headerSize = ArchiveStorageHeader::GetHeaderSize(newHeader);
+    const uint64_t serializedHeaderSize = ArchiveStorageHeader::GetSerializedHeaderSize(newHeader);
+    const uint64_t dataOffset = ArchiveStorageHeader::GetDataOffset(newHeader);
+    if (headerSize < serializedHeaderSize ||
+        dataOffset < headerSize + static_cast<uint64_t>(blocksInfoBytes.size())) {
+        ThrowFormatError("cannot compute a valid layout for the repacked archive");
+    }
+
+    uint64_t totalSize = 0;
+    if (!CheckedAdd(dataOffset, dataTotal, totalSize)) {
+        ThrowFormatError("repacked archive size overflows a 64-bit value");
+    }
+    if (atEnd && !CheckedAdd(totalSize, blocksInfoBytes.size(), totalSize)) {
+        ThrowFormatError("repacked archive size overflows a 64-bit value");
+    }
+    newHeader.size = totalSize;
+
+    const uint64_t headerPaddingSize = headerSize - serializedHeaderSize;
+    std::vector<uint8_t> headerPadding(static_cast<size_t>(headerPaddingSize), 0);
+    const std::vector<uint8_t> headerBytes = SerializeHeader(newHeader, headerPadding);
+
+    const std::filesystem::path tempPath = MakeTempPath(outputPath);
+    RemoveQuietly(tempPath);
+
+    std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        ThrowIoError("cannot create output archive '" + PathToUtf8(tempPath) + "'");
+    }
+
+    try {
+        WriteBytes(out, headerBytes);
+
+        if (!atEnd) {
+            WriteBytes(out, blocksInfoBytes);
+            const uint64_t paddingSize =
+                dataOffset - headerSize - static_cast<uint64_t>(blocksInfoBytes.size());
+            WriteZeros(out, paddingSize);
+        }
+
+        for (size_t i = 0; i < originalNodes.size(); ++i) {
+            const std::vector<uint8_t>* payload = replacements[i];
+            std::vector<uint8_t> loaded;
+            if (payload == nullptr) {
+                if (originalNodes[i].size == 0) {
+                    continue;
+                }
+                loaded = reader.ReadNode(static_cast<uint32_t>(i));
+                if (loaded.size() != originalNodes[i].size) {
+                    ThrowFormatError("node " + std::to_string(i) +
+                                     " decompressed to an unexpected size while repacking");
+                }
+                payload = &loaded;
+            }
+            if (!payload->empty()) {
+                out.write(reinterpret_cast<const char*>(payload->data()),
+                          static_cast<std::streamsize>(payload->size()));
+                if (!out) {
+                    ThrowIoError("failed to write node data to output archive");
+                }
+            }
+        }
+
+        if (atEnd) {
+            WriteBytes(out, blocksInfoBytes);
+        }
+
+        out.flush();
+        if (!out) {
+            ThrowIoError("failed to flush output archive '" + PathToUtf8(tempPath) + "'");
+        }
+        out.close();
+        if (!out) {
+            ThrowIoError("failed to close output archive '" + PathToUtf8(tempPath) + "'");
+        }
+    } catch (...) {
+        out.close();
+        RemoveQuietly(tempPath);
+        throw;
+    }
+
+    ReplaceOutput(tempPath, outputPath);
+}
+
 }  // namespace unityasset

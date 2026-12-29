@@ -10,6 +10,7 @@ enum class ErrorKind {
     Io,
     Format,
     Unsupported,
+    InvalidArgument,
     Internal,
 };
 
@@ -34,6 +35,10 @@ private:
 
 [[noreturn]] inline void ThrowUnsupportedError(const std::string& message) {
     throw ArchiveError(ErrorKind::Unsupported, message);
+}
+
+[[noreturn]] inline void ThrowInvalidArgumentError(const std::string& message) {
+    throw ArchiveError(ErrorKind::InvalidArgument, message);
 }
 
 inline std::string PathToUtf8(const std::filesystem::path& path) {

@@ -23,7 +23,16 @@
     <ClCompile Include="ArchiveStorageReader.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="AssetBundle.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Compression.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="SerializedFile.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="VersionData.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="dllmain.cpp">
@@ -52,10 +61,22 @@
     <ClInclude Include="ArchiveStorageReader.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="AssetBundle.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="Binary.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Compression.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="SerializedFile.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="VersionData.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="VersionData_CommonStrings.inc">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\third_party\lzma\7zTypes.h">

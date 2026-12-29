@@ -9,6 +9,7 @@
 
 #include <Windows.h>
 
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <iomanip>
@@ -36,16 +37,26 @@ void print_usage(std::ostream& out) {
            "  unityasset-cli extract <bundle> <output-dir>\n"
            "  unityasset-cli rewrite <bundle> <output>\n"
            "  unityasset-cli repack <bundle> <output>\n"
+           "  unityasset-cli files <bundle>\n"
+           "  unityasset-cli objects <bundle> [file-index]\n"
+           "  unityasset-cli get <bundle> <file-index> <path-id> <field-path>\n"
+           "  unityasset-cli dump <bundle> <file-index> <path-id> [max-array-items]\n"
+           "  unityasset-cli set <bundle> <file-index> <path-id> <field-path> <value> <output>\n"
            "  unityasset-cli help\n"
            "\n"
            "Commands:\n"
            "  version   Print the UnityAssetBundle library version.\n"
            "  inspect   Print UnityFS header, block table and directory nodes.\n"
            "  extract   Decompress every directory node into <output-dir>.\n"
-           "  rewrite   Write the bundle back using the preserved layout and\n"
-           "            original stored blocks info and block data.\n"
-           "  repack    Write the bundle back with uncompressed blocks and\n"
-           "            uncompressed blocks info.\n"
+           "  rewrite   Write the bundle back using the preserved layout.\n"
+           "  repack    Write the bundle back with uncompressed blocks; object\n"
+           "            edits (if any) are rebuilt into the output.\n"
+           "  files     List SerializedFile nodes and their type/object counts.\n"
+           "  objects   List SerializedFile::ObjectInfo entries.\n"
+           "  get       Read one field from a decoded object.\n"
+           "  dump      Print a decoded object value tree.\n"
+           "  set       Edit one primitive/string field and write the bundle to\n"
+           "            <output> (uses repack write-back).\n"
            "  help      Show this help text.\n";
 }
 
@@ -491,6 +502,293 @@ int run_write(int argc, wchar_t** argv, bool repack) {
     return exitCode;
 }
 
+bool parse_u32_arg(const std::string& text, uint32_t& value) {
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    return result.ec == std::errc() && result.ptr == text.data() + text.size();
+}
+
+bool parse_i64_arg(const std::string& text, int64_t& value) {
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    return result.ec == std::errc() && result.ptr == text.data() + text.size();
+}
+
+int run_files(int argc, wchar_t** argv) {
+    if (argc != 3) {
+        std::cerr << "files: expected <bundle>\n";
+        return kExitUsage;
+    }
+    const std::string bundlePath = wide_to_utf8(argv[2]);
+    if (bundlePath.empty()) {
+        std::cerr << "files: bundle path is not valid Unicode\n";
+        return kExitUsage;
+    }
+
+    ua_context* context = nullptr;
+    ua_status status = ua_context_create(&context);
+    if (status != UA_STATUS_OK) {
+        std::cerr << "files: " << ua_status_message(status) << '\n';
+        return status_to_exit_code(status);
+    }
+
+    int exitCode = kExitOk;
+    ua_status openStatus = UA_STATUS_INTERNAL_ERROR;
+    if (!open_bundle(context, bundlePath, "files", openStatus)) {
+        exitCode = status_to_exit_code(openStatus);
+    } else {
+        uint32_t count = 0;
+        status = ua_bundle_get_serialized_file_count(context, &count);
+        if (status != UA_STATUS_OK) {
+            exitCode = report_failure(context, "files", status);
+        } else {
+            std::cout << "Serialized files: " << count << '\n';
+            for (uint32_t i = 0; i < count && exitCode == kExitOk; ++i) {
+                ua_serialized_file_info info = {};
+                status = ua_bundle_get_serialized_file(context, i, &info);
+                if (status != UA_STATUS_OK) {
+                    exitCode = report_failure(context, "files", status);
+                    break;
+                }
+                std::cout << "  [" << i << "] node=" << info.node_path
+                          << " version=" << info.version
+                          << " unityVersion=" << info.unity_version
+                          << " types=" << info.type_count
+                          << " objects=" << info.object_count
+                          << " dataOffset=" << info.data_offset
+                          << " fileSize=" << info.file_size << '\n';
+            }
+        }
+    }
+
+    ua_context_destroy(context);
+    return exitCode;
+}
+
+int run_objects(int argc, wchar_t** argv) {
+    if (argc != 3 && argc != 4) {
+        std::cerr << "objects: expected <bundle> [file-index]\n";
+        return kExitUsage;
+    }
+    const std::string bundlePath = wide_to_utf8(argv[2]);
+    if (bundlePath.empty()) {
+        std::cerr << "objects: bundle path is not valid Unicode\n";
+        return kExitUsage;
+    }
+    bool onlyOneFile = false;
+    uint32_t requestedFile = 0;
+    if (argc == 4) {
+        const std::string fileText = wide_to_utf8(argv[3]);
+        if (!parse_u32_arg(fileText, requestedFile)) {
+            std::cerr << "objects: invalid file index '" << fileText << "'\n";
+            return kExitUsage;
+        }
+        onlyOneFile = true;
+    }
+
+    ua_context* context = nullptr;
+    ua_status status = ua_context_create(&context);
+    if (status != UA_STATUS_OK) {
+        std::cerr << "objects: " << ua_status_message(status) << '\n';
+        return status_to_exit_code(status);
+    }
+
+    int exitCode = kExitOk;
+    ua_status openStatus = UA_STATUS_INTERNAL_ERROR;
+    if (!open_bundle(context, bundlePath, "objects", openStatus)) {
+        exitCode = status_to_exit_code(openStatus);
+    } else {
+        uint32_t fileCount = 0;
+        status = ua_bundle_get_serialized_file_count(context, &fileCount);
+        if (status != UA_STATUS_OK) {
+            exitCode = report_failure(context, "objects", status);
+        } else if (fileCount == 0) {
+            std::cout << "no SerializedFile nodes\n";
+        } else if (onlyOneFile && requestedFile >= fileCount) {
+            std::cerr << "objects: file index " << requestedFile << " is out of range (count "
+                      << fileCount << ")\n";
+            exitCode = kExitUsage;
+        } else {
+            const uint32_t first = onlyOneFile ? requestedFile : 0;
+            const uint32_t last = onlyOneFile ? requestedFile + 1 : fileCount;
+            for (uint32_t fileIndex = first; fileIndex < last && exitCode == kExitOk; ++fileIndex) {
+                ua_serialized_file_info fileInfo = {};
+                status = ua_bundle_get_serialized_file(context, fileIndex, &fileInfo);
+                if (status != UA_STATUS_OK) {
+                    exitCode = report_failure(context, "objects", status);
+                    break;
+                }
+                std::cout << "SerializedFile [" << fileIndex << "] " << fileInfo.node_path
+                          << " (objects=" << fileInfo.object_count << ")\n";
+                uint32_t objectCount = 0;
+                status = ua_serialized_file_get_object_count(context, fileIndex, &objectCount);
+                if (status != UA_STATUS_OK) {
+                    exitCode = report_failure(context, "objects", status);
+                    break;
+                }
+                for (uint32_t i = 0; i < objectCount && exitCode == kExitOk; ++i) {
+                    ua_object_info object = {};
+                    status = ua_serialized_file_get_object(context, fileIndex, i, &object);
+                    if (status != UA_STATUS_OK) {
+                        exitCode = report_failure(context, "objects", status);
+                        break;
+                    }
+                    std::cout << "  [" << i << "] pathID=" << object.path_id
+                              << " classID=" << object.class_id << " class=" << object.class_name
+                              << " typeIndex=" << object.type_index
+                              << " byteStart=" << object.byte_start
+                              << " byteSize=" << object.byte_size
+                              << " modified=" << (object.modified != 0 ? "yes" : "no")
+                              << " decoded=" << (object.decoded != 0 ? "yes" : "no") << '\n';
+                }
+            }
+        }
+    }
+
+    ua_context_destroy(context);
+    return exitCode;
+}
+
+int run_get(int argc, wchar_t** argv) {
+    if (argc != 6) {
+        std::cerr << "get: expected <bundle> <file-index> <path-id> <field-path>\n";
+        return kExitUsage;
+    }
+    const std::string bundlePath = wide_to_utf8(argv[2]);
+    const std::string fileText = wide_to_utf8(argv[3]);
+    const std::string pathText = wide_to_utf8(argv[4]);
+    const std::string fieldPath = wide_to_utf8(argv[5]);
+    uint32_t fileIndex = 0;
+    int64_t pathID = 0;
+    if (bundlePath.empty() || !parse_u32_arg(fileText, fileIndex) ||
+        !parse_i64_arg(pathText, pathID) || fieldPath.empty()) {
+        std::cerr << "get: invalid arguments\n";
+        return kExitUsage;
+    }
+
+    ua_context* context = nullptr;
+    ua_status status = ua_context_create(&context);
+    if (status != UA_STATUS_OK) {
+        std::cerr << "get: " << ua_status_message(status) << '\n';
+        return status_to_exit_code(status);
+    }
+
+    int exitCode = kExitOk;
+    ua_status openStatus = UA_STATUS_INTERNAL_ERROR;
+    if (!open_bundle(context, bundlePath, "get", openStatus)) {
+        exitCode = status_to_exit_code(openStatus);
+    } else {
+        char* value = nullptr;
+        status = ua_object_get_field(context, fileIndex, pathID, fieldPath.c_str(), &value);
+        if (status != UA_STATUS_OK) {
+            exitCode = report_failure(context, "get", status);
+        } else {
+            std::cout << (value != nullptr ? value : "") << '\n';
+            ua_free(value);
+        }
+    }
+
+    ua_context_destroy(context);
+    return exitCode;
+}
+
+int run_dump(int argc, wchar_t** argv) {
+    if (argc != 5 && argc != 6) {
+        std::cerr << "dump: expected <bundle> <file-index> <path-id> [max-array-items]\n";
+        return kExitUsage;
+    }
+    const std::string bundlePath = wide_to_utf8(argv[2]);
+    const std::string fileText = wide_to_utf8(argv[3]);
+    const std::string pathText = wide_to_utf8(argv[4]);
+    uint32_t fileIndex = 0;
+    int64_t pathID = 0;
+    uint32_t maxArrayItems = 16;
+    if (bundlePath.empty() || !parse_u32_arg(fileText, fileIndex) ||
+        !parse_i64_arg(pathText, pathID)) {
+        std::cerr << "dump: invalid arguments\n";
+        return kExitUsage;
+    }
+    if (argc == 6) {
+        const std::string limitText = wide_to_utf8(argv[5]);
+        if (!parse_u32_arg(limitText, maxArrayItems)) {
+            std::cerr << "dump: invalid max-array-items '" << limitText << "'\n";
+            return kExitUsage;
+        }
+    }
+
+    ua_context* context = nullptr;
+    ua_status status = ua_context_create(&context);
+    if (status != UA_STATUS_OK) {
+        std::cerr << "dump: " << ua_status_message(status) << '\n';
+        return status_to_exit_code(status);
+    }
+
+    int exitCode = kExitOk;
+    ua_status openStatus = UA_STATUS_INTERNAL_ERROR;
+    if (!open_bundle(context, bundlePath, "dump", openStatus)) {
+        exitCode = status_to_exit_code(openStatus);
+    } else {
+        char* text = nullptr;
+        status = ua_object_dump(context, fileIndex, pathID, maxArrayItems, &text);
+        if (status != UA_STATUS_OK) {
+            exitCode = report_failure(context, "dump", status);
+        } else {
+            std::cout << (text != nullptr ? text : "") << '\n';
+            ua_free(text);
+        }
+    }
+
+    ua_context_destroy(context);
+    return exitCode;
+}
+
+int run_set(int argc, wchar_t** argv) {
+    if (argc != 8) {
+        std::cerr << "set: expected <bundle> <file-index> <path-id> <field-path> <value> <output>\n";
+        return kExitUsage;
+    }
+    const std::string bundlePath = wide_to_utf8(argv[2]);
+    const std::string fileText = wide_to_utf8(argv[3]);
+    const std::string pathText = wide_to_utf8(argv[4]);
+    const std::string fieldPath = wide_to_utf8(argv[5]);
+    const std::string valueText = wide_to_utf8(argv[6]);
+    const std::string outputPath = wide_to_utf8(argv[7]);
+    uint32_t fileIndex = 0;
+    int64_t pathID = 0;
+    if (bundlePath.empty() || !parse_u32_arg(fileText, fileIndex) ||
+        !parse_i64_arg(pathText, pathID) || fieldPath.empty() || outputPath.empty()) {
+        std::cerr << "set: invalid arguments\n";
+        return kExitUsage;
+    }
+
+    ua_context* context = nullptr;
+    ua_status status = ua_context_create(&context);
+    if (status != UA_STATUS_OK) {
+        std::cerr << "set: " << ua_status_message(status) << '\n';
+        return status_to_exit_code(status);
+    }
+
+    int exitCode = kExitOk;
+    ua_status openStatus = UA_STATUS_INTERNAL_ERROR;
+    if (!open_bundle(context, bundlePath, "set", openStatus)) {
+        exitCode = status_to_exit_code(openStatus);
+    } else {
+        status = ua_object_set_field(context, fileIndex, pathID, fieldPath.c_str(), valueText.c_str());
+        if (status != UA_STATUS_OK) {
+            exitCode = report_failure(context, "set", status);
+        } else {
+            status = ua_bundle_write(context, outputPath.c_str(), UA_WRITE_REPACK);
+            if (status != UA_STATUS_OK) {
+                exitCode = report_failure(context, "set", status);
+            } else {
+                std::cout << "edited [file " << fileIndex << ", pathID " << pathID << "] "
+                          << fieldPath << " = " << valueText << " -> " << outputPath << '\n';
+            }
+        }
+    }
+
+    ua_context_destroy(context);
+    return exitCode;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -525,6 +823,21 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (command == L"repack") {
         return run_write(argc, argv, true);
+    }
+    if (command == L"files") {
+        return run_files(argc, argv);
+    }
+    if (command == L"objects") {
+        return run_objects(argc, argv);
+    }
+    if (command == L"get") {
+        return run_get(argc, argv);
+    }
+    if (command == L"dump") {
+        return run_dump(argc, argv);
+    }
+    if (command == L"set") {
+        return run_set(argc, argv);
     }
 
     std::cerr << "unknown command\n";

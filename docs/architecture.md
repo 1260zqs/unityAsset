@@ -4,127 +4,157 @@
 
 1. Read AssetBundles produced for the branch's Unity version (initially
    Unity 2022.3.74f1).
-2. Write bundles back: first losslessly, then after controlled edits.
+2. Store object info, decode objects, edit fields directly and write the
+   bundle back.
 3. Keep every format decision traceable to Unity Editor code or a test.
-4. Ship the parser as a self-contained Windows x64 DLL with a stable C ABI.
-5. Exercise the DLL through a separate console executable.
+4. Ship as a Windows x64 DLL with a C ABI, exercised by a console executable.
 
 ## Non-goals for this branch
 
 - Reading bundles from arbitrary other Unity versions.
-- Supporting game-specific encryption or modified bundle formats unless they
-  are explicitly brought into scope.
+- Game-specific encryption or modified formats unless brought into scope.
 - Depending on AssetStudio, AssetsTools.NET, UnityPy or similar AssetBundle
   parsers.
 
 ## Layering
 
 ```text
-+--------------------------------------------------------------+
-| CLI (unityasset-cli.exe)                                     |
-+------------------------------+-------------------------------+
-| C API (include/unityasset/unityasset.h)                      |
-+------------------------------+-------------------------------+
-| Session / diagnostics (ua_context)                           |
-|   ArchiveStorageReader  <->  ArchiveStorageCreator           |
-|     |  ArchiveStorageHeader (Header/BlocksInfo/Node)         |
-|     |  Compression (Lz4Decompressor / LzmaDecompressor)     |
-|     v                                                        |
-|   SerializedFile (planned) -> TypeSystem -> Assets           |
-+--------------------------------------------------------------+
-| File / memory sources                                        |
-+--------------------------------------------------------------+
++--------------------------------------------------------------------+
+| CLI (unityasset-cli.exe)   files/objects/get/dump/set/...          |
++----------------------------------+---------------------------------+
+| C API (include/unityasset/unityasset.h)                            |
++----------------------------------+---------------------------------+
+| ua_context -> AssetBundle (top-level loaded bundle, fixed name)    |
+|   ArchiveStorageReader / ArchiveStorageCreator (UnityFS container) |
+|   SerializedFile[]                                                 |
+|     ObjectInfo (pathID, byteStart, byteSize, typeID)               |
+|     ObjectData (raw bytes + decoded ObjectValue tree + dirty)      |
+|     SerializedType[] -> TypeTreeNode trees                         |
+|   ObjectValue + TypeTree generic reader/writer + field paths       |
+|   version data: 2022.3.74f1 CommonStringTable buffer               |
++--------------------------------------------------------------------+
+| File sources + compression (LZ4, LZMA)                             |
++--------------------------------------------------------------------+
 ```
 
-### Bundle layer (implemented)
+### `AssetBundle` (implemented)
 
-- `ArchiveStorageHeader` owns the recovered structures (`Header`,
-  `BlocksInfo`, `StorageBlock`, `DirectoryInfo`, `Node`) and the pure sizing
-  helpers (`GetHeaderSize`, `GetBlocksInfoOffset`, `GetDataOffset`,
-  `GetBlocksInfoSize`, `GetDirectoryInfoSize`) plus serializers for the
-  fields.
-- `ArchiveStorageReader` opens the source file, parses header/blocks/directory,
-  validates ranges, and provides `ReadBlock` and `ReadNode`.
-- `ArchiveStorageCreator` writes a parsed archive back:
-  - `WritePreserved`: original header, stored blocks info, data bytes and
-    inter-region bytes in original order.
-  - `RepackUncompressed`: rebuilt uncompressed blocks info and raw blocks.
-- `Compression` provides `Lz4Decompressor::DecompressMemory` (own raw LZ4
-  block decoder) and `LzmaDecompressor::DecompressMemory` (public-domain LZMA
-  SDK decoder in `third_party/lzma/`).
+The top-level class is named `AssetBundle` by project decision and is not
+renamed. It owns:
 
-### SerializedFile layer (planned)
+- `ArchiveStorageReader* archive_` (raw pointer created with `new` in `Load`,
+  deleted in the destructor and on load failure)
+- `std::vector<SerializedFile> serializedFiles_`
 
-Owns the serialized-file metadata: header, type table, object table,
-externals, reference types, user information and AssetBundle metadata, plus
-type-tree blobs where present. It exposes object ranges without interpreting
-class layouts. Extracted nodes from the current corpus show serialized-file
-metadata is present in the non-resource nodes.
+Serialized Unity class names (`"AssetBundle"`, `"AudioClip"`, `"Sprite"`, ...)
+are strings on objects, taken from the TypeTree root node. There is no second
+C++ class named `AssetBundle`.
 
-### TypeSystem layer (planned)
+`AssetBundle::Load` opens the archive, skips resource nodes (`.resS`,
+`.resource`, `.assets`), extracts other nodes and parses them with
+`SerializedFile::Parse`.
 
-Turns type-tree metadata into field layouts and reads serialized values with
-alignment rules. For bundles with stripped type trees, version-specific class
-schemas provide the layout.
+`AssetBundle::WriteRepacked` applies pending edits (see below).
+`AssetBundle::WritePreserved` writes the original archive and refuses when
+edits are pending.
 
-### Assets layer (planned)
+### Archive layer (implemented)
 
-Maps typed objects to useful models (`TextAsset`, `Texture2D`, `Mesh`, etc.).
-Raw object bytes always remain available so an unsupported class can still be
-inspected, copied or retained unchanged.
+- `ArchiveStorageHeader`: `Header`, `BlocksInfo`, `StorageBlock`,
+  `DirectoryInfo`, `Node`; header/blocks-info/directory sizing and
+  serialization.
+- `ArchiveStorageReader`: header parse, blocks-info decompression, block/node
+  reads, validation and safety limits.
+- `ArchiveStorageCreator`: preserved writer; uncompressed repack with optional
+  node replacements (`NodeOverride`).
+- `Compression`: own raw LZ4 block decoder and the public-domain LZMA SDK
+  decoder wrapped as `Lz4Decompressor` / `LzmaDecompressor`.
 
-### VFS layer (planned)
+### SerializedFile layer (implemented for v22)
 
-Presents archive nodes and external files as one path space. Serialized files
-reference streamed resource data (`.resS`, `.resource`) by path and range.
+- `SerializedFile` holds header fields, metadata prefix/suffix raw slices,
+  `SerializedType` list (own and reference types), scripts, external
+  `FileIdentifier` list, user info, and `ObjectData` list.
+- `SerializedFile::ObjectInfo` stores path ID, byteStart relative to the data
+  offset, byteSize and type index.
+- `SerializedFile::Parse` verifies layout, extracts object bytes, and decodes
+  each object through its TypeTree. Decode failure is recorded per object
+  (`decoded=false`, `decodeError`) without losing raw bytes.
+- `SerializedFile::Serialize` regenerates the data section and object table
+  (see write-back below).
 
-## DLL boundary and ownership
+### TypeSystem layer (implemented)
 
-- Language: C++20, compiled as `UnityAssetBundle.dll`.
-- Public surface: `extern "C"` functions in
-  `include/unityasset/unityasset.h`.
-- No STL types, exceptions or C++ objects cross the DLL boundary.
-- Paths are UTF-8 at the API boundary and converted to `std::filesystem::path`
-  (UTF-16 on Windows) internally.
-- All entry points catch exceptions and convert them to `ua_status` values.
-- **No smart pointers** (ADR 0003). `struct ua_context` owns a raw
-  `ArchiveStorageReader* bundle`, created with `new` and released with
-  `delete` in open/close/destroy paths. Buffers and models use value types.
-- Internal names follow Unity Editor names when they map directly (ADR 0002):
-  `ArchiveStorageHeader`, `ArchiveStorageReader`, `ArchiveStorageCreator`,
-  `BlocksInfo`, `DirectoryInfo`, `StorageBlock`, `Node`, `Lz4Decompressor`,
-  `LzmaDecompressor`.
+- `TypeTreeNode` mirrors the 32-byte serialized node (version, level,
+  typeFlags, string offsets, byteSize, index, metaFlag, refTypeHash) plus
+  resolved `type`/`name` strings and children.
+- String offsets with bit `0x80000000` resolve against the embedded
+  2022.3.74f1 `CommonStringTable` buffer; others resolve in the local TypeTree
+  string buffer.
+- `ObjectValue` is a generic tree (`Primitive`, `String`, `Array`, `Struct`)
+  with original raw bytes kept for primitives and strings.
+- Generic encode/decode handles primitives, strings, array-like nodes
+  (`typeFlags & 1`), containers with an `Array` child (`vector`, `map`, ...),
+  structs, PPtrs and `TypelessData`, including 4-byte alignment from
+  `metaFlag & 0x4000`.
+- Field paths (`m_Name`, `m_Container[0].first`, ...) resolve against the
+  TypeTree and value tree. Primitive and string leaves can be read, formatted
+  and edited. Arrays/structs can be traversed but not resized.
+
+### VFS / typed asset exports (planned)
+
+Resource nodes are preserved in the archive but not yet decoded.
+`StreamedResource`/`StreamData` fields are visible as string + offset + size;
+typed texture/audio/mesh exports and stream resolution are future work.
+
+## Ownership and naming rules
+
+- No smart pointers (ADR 0003). `ua_context` owns `AssetBundle*` with raw
+  pointer `new`/`delete`; `AssetBundle` owns `ArchiveStorageReader*` with raw
+  pointer `new`/`delete`. All other ownership is by value (`std::vector`,
+  `std::string`, structs).
+- Internal names follow Unity Editor names when they map directly (ADR 0002).
+- Strings returned through the C ABI are allocated with `malloc`, owned by the
+  caller, and released with `ua_free`.
+- No STL types or exceptions cross the C ABI boundary.
 
 ## Read pipeline
 
 ```text
-file -> ArchiveStorageReader
-          ReadHeader (header fields, blocks-info decompression)
-          ReadBlocksAndDirectory (block table, node table, validation)
-          ReadBlock (none / LZ4 / LZ4HC / LZMA; streamed LZMA as full block)
-          ReadNode (slice uncompressed block stream)
+AssetBundle::Load
+  -> ArchiveStorageReader::Initialize -> ReadHeader / ReadBlocksAndDirectory
+  -> for each non-resource node:
+       ReadNode -> SerializedFile::Parse
+         -> metadata parse -> SerializedType/TypeTree, ObjectInfo table
+         -> extract object bytes
+         -> DecodeAllObjects -> ObjectValue trees
 ```
-
-Validation is strict and happens before allocation where possible: count and
-size safety limits, compressed data bounds, node ranges, and exact decompressed
-sizes.
 
 ## Write-back pipeline
 
-Write-back has three levels, each with its own test bar:
+```text
+SetField(pathID, field, value)
+  -> resolve field via TypeTree + ObjectValue
+  -> update primitive bytes or mark string dirty
+  -> mark object dirty
 
-1. **Byte-preserving write** — `WritePreserved` reparses the header, copies
-   original padding and stored regions. On tested bundles the output SHA-256
-   equals the source.
-2. **Unchanged repack** — `RepackUncompressed` rebuilds blocks info and writes
-   raw blocks. Re-reading the output yields byte-identical nodes.
-3. **Edited rewrite** — later: modify a parsed object or node, re-serialize
-   changed objects, rebuild affected nodes/blocks, and load in Unity to
-   verify.
+AssetBundle::WriteRepacked(output)
+  -> for each dirty SerializedFile:
+       SerializedFile::Serialize
+         -> encode dirty objects, keep raw bytes for others
+         -> data section: objects in map order, align8 before each
+         -> update ObjectInfo.byteStart/byteSize
+         -> metadata = prefix + object table + suffix
+         -> dataOffset = align16(48 + metadataSize); update header
+  -> ArchiveStorageCreator::RepackUncompressed(output, overrides)
+       -> pack nodes in directory order (replacements or original bytes)
+       -> rebuild directory offsets/sizes, uncompressed blocks (<= 64 MiB)
+       -> write <output>.tmp and replace destination (input == output allowed)
+```
 
-Both current writers produce `<output>.tmp` and replace the destination. When
-input and output are the same file, the reader closes its input handle after
-the temporary file is complete and reopens it after replacement.
+`UA_WRITE_PRESERVE` (`rewrite`) remains a byte-preserving copy and is rejected
+while edits are pending. `UA_WRITE_REPACK` applies edits and writes an
+uncompressed container.
 
 ## Source layout
 
@@ -132,15 +162,20 @@ the temporary file is complete and reopens it after replacement.
 include/unityasset/unityasset.h              public C ABI
 src/UnityAssetBundle/
   ArchiveError.h                             error kinds -> status mapping
-  Binary.h                                   big-endian reader/writer helpers
-  ArchiveStorageHeader.{h,cpp}               structures + sizing/serialization
-  ArchiveStorageReader.{h,cpp}               parse/decompress/extract
-  ArchiveStorageCreator.{h,cpp}              preserved + repacked writers
+  Binary.h                                   big-endian container helpers
+  ArchiveStorageHeader.{h,cpp}               UnityFS structures + serializers
+  ArchiveStorageReader.{h,cpp}               UnityFS parse/decompress/extract
+  ArchiveStorageCreator.{h,cpp}              preserved + repack (+overrides)
   Compression.{h,cpp}                        LZ4 + LZMA decompressor wrappers
+  SerializedFile.{h,cpp}                     v22 metadata, TypeTrees, objects,
+                                             generic values, field edit/serialize
+  AssetBundle.{h,cpp}                        top-level AssetBundle class
+  VersionData.h/.cpp, VersionData_CommonStrings.inc   common string table
   dllmain.cpp
   unityasset.cpp                             C ABI facade
 src/UnityAssetBundle.Cli/main.cpp            console driver
 third_party/lzma/                            LZMA SDK decoder (public domain)
-tests/                                       smoke + real-bundle round-trip scripts
+tools/extract_common_strings.py              regenerates version data from IDA
+tests/                                       smoke, round-trip, object-edit
 docs/                                        architecture, roadmap, formats, evidence
 ```

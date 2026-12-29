@@ -204,12 +204,145 @@ anchors.
     node table had 2 nodes.
 - **Test:** `tests/roundtrip.ps1` exercises all three named bundles end to end.
 
+### F-008: SerializedFile v22 header and object table
+
+- **Question:** What is the header/object-table layout of the serialized
+  files inside the 2022.3.74f1 bundles?
+- **Anchors:**
+  - `SerializedFile::ReadHeader` @ `0x141297c60`
+  - `SerializedFile::GetHeaderInfoFromData` @ `0x141293c00`
+  - `SerializedFile::GetAllFileIDs` @ `0x1412930b0`
+  - `SerializedFile::GetByteStart` @ `0x1412937c0`
+  - `SerializedFile::GetByteSize` @ `0x141293730`
+  - `SerializedFile::GetType` @ `0x141294070`
+  - `SerializedFile::ExtractObjectData` @ `0x141292740`
+  - `SerializedFile::ReadObject` @ `0x141298190` / `0x1412981d0`
+- **Observation:** The file begins with a 48-byte big-endian header:
+  8 preserved bytes, `u32` version at `+0x08` (22 = `0x16`), 4 preserved
+  bytes, `u64 metadataSize` at `+0x10`, `u64 fileSize` at `+0x18`,
+  `u64 dataOffset` at `+0x20`, and 8 flag bytes at `+0x28` whose low byte is
+  the metadata/object endian flag (0 = little-endian). Metadata starts at
+  48; `dataOffset = align16(48 + metadataSize)`; object data occupies
+  `[dataOffset, fileSize)`. `SerializedFile::ObjectInfo` is stored in a map
+  keyed by path ID. In memory `GetByteStart`/`GetByteSize`/`GetType` read
+  path-relative fields; `ExtractObjectData` reads at
+  `fileBaseOffset + dataOffset + ObjectInfo.byteStart`. On disk each v22
+  object-table entry is 24 bytes (align 4): `i64 pathID`, `u64 byteStart`
+  (relative to `dataOffset`), `u32 byteSize`, `u32 typeID`.
+- **Confidence:** Confirmed by decompilation, three parsed real files, and a
+  102-bundle scan.
+- **Test:** `battle_shoujinv` CAB node: metadata 3,261 bytes, data offset
+  3,312, file size 3,728, 2 objects at byteStart 0 (168 bytes) and 168 (248
+  bytes). All parsed metadata ended exactly at `48 + metadataSize`.
+
+### F-009: SerializedFile metadata, TypeTrees and shared strings
+
+- **Question:** How are types, TypeTrees and remaining metadata serialized in
+  v22?
+- **Anchors:**
+  - `SerializedFile::ReadMetadata<0>` @ `0x141289e10`
+  - `SerializedFile::SerializedType::ReadType<0,0>` @ `0x14128bd20`
+  - `TypeTreeIO::ReadTypeTree` @ `0x14127d820`
+  - `TypeTreeShareableData::BlobRead` @ `0x141271d70`
+  - `TypeTreeQueries::HashTypeTree` @ `0x1412a5720`
+  - `CommonStringTable::StaticInitialize` @ `0x140c223a0`
+  - `CommonStringTable::FindCommonString` @ `0x140c22250`
+- **Observation:** Metadata order is: C-string `unityVersion`, `u32`
+  `targetPlatform`, `u8 enableTypeTree`, `i32 typeCount`, `SerializedType`
+  entries, object table, script table, external `FileIdentifier` table,
+  reference types (v >= 20), and C-string user information. A `SerializedType`
+  for v22 is: `i32 classID`, `u8 isStrippedType`, `i16 scriptTypeIndex`,
+  optional 16-byte `scriptID` (when classID is -1 or 114 or scriptTypeIndex
+  >= 0), 16-byte `oldTypeHash`, then (when enabled) the TypeTree blob and an
+  `i32` reference-hash count plus `4 * count` bytes. The TypeTree blob is
+  `i32 nodeCount`; if nonzero, `i32 stringBufferSize`, `nodeCount * 32` node
+  records, then the local string buffer. Node records are 32 bytes:
+  `u16 version, u8 level, u8 typeFlags, u32 typeStrOffset, u32 nameStrOffset,
+  u32 byteSize, u32 index, u32 metaFlag, u32 refTypeHash low/high`.
+  String offsets with bit `0x80000000` index the shared `CommonStringTable`
+  buffer; other offsets index the local buffer. The editor's shared buffer
+  starts at `0x1439FB240` (`"AABB"`), contains 112 NUL-terminated strings and
+  1,209 bytes (SHA-256 `8ccbe81c4cb7091944fab427ba7be790149c04cbda941415cc24ff2f0729814b`).
+- **Confidence:** Confirmed by decompilation; parser consumes exactly
+  `metadataSize` bytes on all three hand-checked samples and on 102 sampled
+  bundles.
+- **Test:** `docs/formats/serialized-file.md`; generated
+  `VersionData_CommonStrings.inc` via `tools/extract_common_strings.py`.
+  Sample `battle_shoujinv` has type 83 `AudioClip` (24 nodes) and type 142
+  `AssetBundle` (58 nodes); `m_29_attack` has class 213 `Sprite` (167 nodes),
+  142 `AssetBundle` (58 nodes) and 28 `Texture2D` (48 nodes).
+
+### F-010: TypeTree-driven object encoding and rebuild behavior
+
+- **Question:** What byte rules serialize object fields, and how does Unity
+  write modified objects?
+- **Anchors:**
+  - `AssetBundle::Transfer<GenerateTypeTreeTransfer>` @ `0x1416ac0d0`
+  - `AssetBundle::Transfer<StreamedBinaryRead>` @ `0x1416ae3b0`
+  - `SerializedFile::SerializedType::WriteType<...>` @ `0x14128f4d0` and
+    related instances
+  - `SerializedFile::WriteObject` @ `0x141299a60`
+  - `SerializedFile::UpdateObjectDataAndWrite` @ `0x141299080`
+  - `SerializedFile::FinishWriting` @ `0x141292d20`
+- **Observation:** `GenerateTypeTreeTransfer` calls for `AssetBundle` show
+  the field sequence `m_PreloadTable`, `m_Container`, `m_MainAsset`,
+  `m_RuntimeCompatibility`, unnamed `ConstantString` (`m_AssetBundleName` in
+  the generated tree), `m_Dependencies`, `m_IsStreamedSceneAssetBundle`,
+  `m_ExplicitDataLayout`, flags, and a string hash map (`m_SceneHashes`).
+  `AssetInfo` is two ints plus a `PPtr<Object>`. Generic value encoding was
+  validated against real object bytes: primitives are little/big-endian
+  according to the metadata endianness; strings are `i32` byte count + raw
+  bytes (text plus NUL); arrays/containers are `i32` count + elements;
+  structs are child fields in order; `metaFlag & 0x4000` aligns the stream to
+  4 bytes after the node. Array nodes are nodes with `typeFlags & 1`
+  (including `TypelessData`) or nodes with a direct `Array` child of that
+  flag; `TypelessData` fields inside a struct must not be mistaken for making
+  the parent a container. `UpdateObjectDataAndWrite` does not patch in place:
+  it regenerates the whole SerializedFile, writing objects in map order with
+  8-byte start alignment (unless explicit data layout), updating
+  `ObjectInfo.byteStart`/`byteSize`, and calling `FinishWriting`.
+- **Confidence:** Confirmed by decompilation and byte-exact re-encoding of
+  real objects.
+- **Test:** Three hand-checked serialized files (78 objects total) decode and
+  re-encode byte-for-byte with equal consumed lengths; 102 sampled bundles
+  (6,491 objects, 14 classes including `Sprite`, `MonoBehaviour`,
+  `GameObject`, `RectTransform`, `CanvasRenderer`, `AssetBundle`,
+  `Texture2D`, `MonoScript`, `AudioClip`, `Material`, `Shader`, `VideoClip`,
+  `TextAsset`, `CanvasGroup`) decoded with zero failures and zero undecoded
+  objects. Edited bundles reload with expected values.
+
+### F-011: Edited object write-back checks (functional evidence)
+
+- **Question:** Can an edited object be written back into a bundle and read
+  again?
+- **Anchors:** F-010 writer anchors; `ArchiveStorageCreator` writer anchors
+  from F-006.
+- **Observation:** A rebuilt SerializedFile uses the preserved metadata
+  prefix/suffix around a regenerated object table; data objects are laid out
+  at 8-byte alignment; metadata size stays unchanged for scalar/string field
+  edits because each object entry remains 24 bytes. `AssetBundle::WriteRepacked`
+  replaces modified `SerializedFile` nodes and repacks archive nodes in
+  directory order with uncompressed 64 MiB blocks.
+- **Test:** `tests/object-edit.ps1`:
+  - `battle_shoujinv`: edit `AssetBundle.m_Name`,
+    `m_Container[0].first`, and `m_Container[0].second.preloadSize` across
+    chained write-backs; reload shows all edits, untouched `AudioClip` fields
+    remain, `.resource` node hash unchanged, serialized node changed; invalid
+    numeric input exits with invalid-argument and creates no output.
+  - `audio_sence_dongtaicheng`: in-place edits of `AudioClip.m_Frequency`
+    (int) and `m_Length` (float); reload shows 48000 and 3.5; `.resource`
+    node unchanged.
+  - `m_29_attack`: edit `Sprite.m_Name` on the 74-object file; reload shows
+    edited name, Texture2D fields unchanged; 64 MiB `.resS` hash unchanged.
+
 ## Writer limits and open items
 
 - The 16-byte blocks-info hash is preserved, not recomputed; its derivation
   and whether Unity validates it on load remain to be checked.
-- Repacked archives have not yet been loaded by a Unity Editor/runtime
-  process; current verification is our independent reader and the Editor's
-  reader code paths.
+- Edited/repacked archives have not yet been loaded by a Unity Editor/runtime
+  process; verification so far is this independent implementation and the
+  Editor's reader/writer code paths.
 - Legacy signatures and streamed LZ4 blocks are out of scope for the current
   implementation.
+- Only primitive/string field edits are supported; object add/remove, array
+  resize and stripped-TypeTree fallback schemas are not yet implemented.

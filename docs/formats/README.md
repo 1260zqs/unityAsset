@@ -7,7 +7,7 @@ explicitly marked **unverified** as an investigation lead.
 | Document | Layer | Status |
 |---|---|---|
 | [unityfs.md](unityfs.md) | Bundle container (`UnityFS`) | Confirmed for read/extract/preserved/repacked write-back; open items listed in that file |
-| [serialized-file.md](serialized-file.md) | SerializedFile metadata and objects | Not yet recovered |
+| [serialized-file.md](serialized-file.md) | SerializedFile v22 metadata, TypeTrees, object encoding, edited write-back | Confirmed for version 22 TypeTree-enabled files in the corpus |
 
 ## Status labels
 
@@ -16,5 +16,5 @@ explicitly marked **unverified** as an investigation lead.
 - **Observed** — seen in decompilation, not yet proven against fixture bytes.
 - **Confirmed** — reproduced by a fixture/test and written here with anchors.
 
-UnityFS findings F-001..F-007 are recorded in the evidence log. The next
-format work starts with `serialized-file.md`.
+UnityFS findings F-001..F-007 and SerializedFile/object findings
+F-008..F-011 are recorded in the evidence log.

@@ -7,43 +7,69 @@ evidence recovered from the Unity Editor binaries.
 - **Target editor:** Unity 2022.3.74f1 (Windows x64)
 - **Primary deliverable:** `UnityAssetBundle.dll`
 - **Test/driver deliverable:** `unityasset-cli.exe`
+- **Library version:** `0.3.0-dev`
 
-The workflow is **read in, write back**: open a bundle, inspect or extract its
-nodes, and write the archive again in place or to a new file.
+The workflow is **read in, edit objects, write back**: open a bundle, inspect
+or extract its nodes, list SerializedFiles and objects, read or edit object
+fields, and write the archive again in place or to a new file.
 
 ## Status
 
-Milestone 1 (UnityFS container layer) is implemented and tested against real
-bundles produced for Unity 2022.3.74f1:
+### UnityFS container (implemented)
 
-- `UnityFS` header, block table and directory table parsing.
+- `UnityFS` header, block table and directory table parsing for version 8.
 - Blocks info and data block compression: none, LZ4, LZ4HC and LZMA.
-- Streamed LZMA data blocks (full-block decode).
-- Blocks info at the front or end of the file, including 16-byte data padding.
+- Streamed LZMA blocks (full-block decode).
+- Blocks info at the front or end, including 16-byte data padding.
 - Node extraction.
-- Preserved write-back (byte-identical on tested bundles).
-- Repacked write-back with uncompressed blocks and blocks info.
-- In-place write-back through a temporary file.
+- Preserved write-back (`rewrite`): byte-identical on tested bundles.
+- Repacked write-back (`repack`): uncompressed blocks/blocks info.
 
-SerializedFile metadata and object decoding are the next milestone. Legacy
-`UnityWeb`, `UnityRaw` and `UnityArchive` containers are not implemented.
-See [Roadmap](docs/roadmap.md) and [Format notes](docs/formats/unityfs.md).
+### `AssetBundle` / `SerializedFile` / objects (implemented for v22 + TypeTree)
+
+- Top-level `AssetBundle` class owning `ArchiveStorageReader*` and parsed
+  `SerializedFile` nodes.
+- SerializedFile v22 header, metadata, type table, object table
+  (`SerializedFile::ObjectInfo`), scripts, externals, reference types and user
+  info parsing.
+- TypeTree parsing with the editor's 2022.3.74f1 shared string buffer
+  (`CommonStringTable`, 112 strings) and local string buffers.
+- Generic TypeTree value decoding/encoding for primitives, strings, arrays,
+  maps, pairs, structs, PPtrs and TypelessData.
+- Class names come from the TypeTree root (for example `AssetBundle`,
+  `AudioClip`, `Sprite`, `Texture2D`, `MonoBehaviour`, `Shader`).
+- 102 sampled real bundles / 6,491 objects decoded with zero failures and zero
+  undecoded objects.
+- Direct scalar/string field edits on decoded objects:
+  `m_Name`, `m_Container[0].first`, `m_Container[0].second.preloadSize`,
+  `m_Frequency`, `m_Length`, etc.
+- Edited write-back: dirty objects are re-encoded, the SerializedFile is
+  rebuilt (8-byte object alignment, updated `ObjectInfo` and header), and the
+  archive is repacked with modified SerializedFile nodes. Resource nodes stay
+  byte-identical.
+
+Naming rule: the loaded bundle class is `AssetBundle` (fixed); serialized
+Unity class names are strings on objects. Internal class names follow Unity
+Editor names (`ArchiveStorageHeader`, `ArchiveStorageReader`,
+`ArchiveStorageCreator`, `SerializedFile`, `TypeTreeNode`, `Lz4Decompressor`,
+`LzmaDecompressor`). Raw pointers only; no smart pointers.
+
+Not yet implemented: array resizing/object add/remove, stripped-TypeTree
+class schemas, compressed edited output (output is uncompressed), recomputing
+the blocks-info hash, legacy `UnityWeb`/`UnityRaw`/`UnityArchive` containers,
+and Unity-load verification of edited bundles.
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
 | `include/unityasset/unityasset.h` | Public C ABI exposed by the DLL |
-| `src/UnityAssetBundle/` | DLL implementation: `ArchiveStorageHeader`, `ArchiveStorageReader`, `ArchiveStorageCreator`, `Compression` |
+| `src/UnityAssetBundle/` | DLL: archive header/reader/creator, `AssetBundle`, `SerializedFile`, generic TypeTree values, compression, version data |
 | `src/UnityAssetBundle.Cli/` | Console driver linked against the DLL import library |
-| `tests/` | Smoke and real-bundle round-trip test scripts |
+| `tests/` | Smoke, real-bundle round-trip and object edit/write-back tests |
 | `third_party/lzma/` | Public-domain LZMA decoder from the LZMA SDK |
-| `docs/` | Architecture, roadmap, format specs, RE method and evidence |
-| `UnityAssetBundle.sln` | Visual Studio 2022 solution |
-
-Internal class and method names follow the corresponding Unity Editor names
-where they map one-to-one. The project uses raw pointers and explicit
-ownership; no smart pointers.
+| `tools/extract_common_strings.py` | Regenerates the editor's shared TypeTree string buffer include from the local IDA bridge |
+| `docs/` | Architecture, roadmap, format specs, RE method, evidence and ADRs |
 
 ## Build
 
@@ -76,34 +102,56 @@ unityasset-cli inspect <bundle>
 unityasset-cli extract <bundle> <output-dir>
 unityasset-cli rewrite <bundle> <output>
 unityasset-cli repack <bundle> <output>
+unityasset-cli files <bundle>
+unityasset-cli objects <bundle> [file-index]
+unityasset-cli get <bundle> <file-index> <path-id> <field-path>
+unityasset-cli dump <bundle> <file-index> <path-id> [max-array-items]
+unityasset-cli set <bundle> <file-index> <path-id> <field-path> <value> <output>
 ```
 
-- `inspect` prints the UnityFS header, archive flags, block table and nodes.
-- `extract` decompresses every node into `<output-dir>` after path
-  sanitization.
-- `rewrite` writes the preserved layout (byte-identical on tested bundles).
-- `repack` rebuilds the container with uncompressed blocks and blocks info;
-  node bytes are unchanged.
-- `rewrite` and `repack` accept the input path as the output path.
+Examples:
+
+```powershell
+unityasset-cli files bundle.unity3d
+unityasset-cli objects bundle.unity3d
+unityasset-cli get bundle.unity3d 0 1 m_Name
+unityasset-cli get bundle.unity3d 0 1 "m_Container[0].first"
+unityasset-cli dump bundle.unity3d 0 1 8
+unityasset-cli set bundle.unity3d 0 1 m_Name "edited/bundle.unity3d" edited.unity3d
+```
+
+`set` edits one primitive or string field and writes the bundle with
+uncompressed repack; the output path may equal the input for in-place editing.
+Resource nodes (`.resS`, `.resource`, `.assets`) are kept byte-identical.
 
 ## Tests
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\smoke.ps1 -Configuration Debug
 powershell -ExecutionPolicy Bypass -File tests\roundtrip.ps1 -Configuration Release
+powershell -ExecutionPolicy Bypass -File tests\object-edit.ps1 -Configuration Release
 ```
 
-`tests\roundtrip.ps1` reads real bundles from
+All three scripts read real bundles from
 `D:\work\DDSJ_IL2CPP_NeiWang2\斗道世界_Data\StreamingAssets\res` as read-only
-input (override with `-SourceRoot`). All generated files go under
-`artifacts\roundtrip-test\` inside the workspace and are gitignored.
+input (override with `-SourceRoot`). Every generated file goes under
+`artifacts\` inside the workspace and is gitignored.
+
+`tests\object-edit.ps1` covers:
+
+- `battle_shoujinv.unity3d`: field listing/reading, chained string/number
+  edits on the `AssetBundle` object, reload checks, untouched `AudioClip`
+  fields, untouched resource node.
+- `audio_sence_dongtaicheng.unity3d`: int/float edits and in-place writeback.
+- `m_29_attack.unity3d`: 74 objects decoded, `Sprite.m_Name` edit, 64 MiB
+  `.resS` preserved.
 
 ## Branch policy
 
 Each Unity version is developed on its own branch. This branch is allowed to
 depend on the exact layouts, class IDs and serialization rules of Unity
-2022.3.74f1. Do not add silent multi-version fallbacks here; a new Unity
-version gets a new branch and re-verified evidence.
+2022.3.74f1 (including its shared TypeTree string table). A new Unity version
+gets a new branch and re-verified evidence/data.
 
 ## Documentation
 
@@ -112,8 +160,10 @@ version gets a new branch and re-verified evidence.
 - [Reverse-engineering method](docs/reverse-engineering.md)
 - [Testing strategy](docs/testing.md)
 - [UnityFS format notes](docs/formats/unityfs.md)
+- [SerializedFile and object format notes](docs/formats/serialized-file.md)
 - [Evidence log](docs/evidence/2022.3.74f1/README.md)
 - [ADR 0001: C++ DLL with C ABI and console driver](docs/decisions/0001-cpp-dll-and-cli.md)
 - [ADR 0002: Unity Editor naming](docs/decisions/0002-unity-editor-naming.md)
 - [ADR 0003: Raw pointers and explicit ownership](docs/decisions/0003-raw-pointers.md)
 - [ADR 0004: Read-only game assets and workspace-local temp files](docs/decisions/0004-workspace-temp-and-readonly-assets.md)
+- [ADR 0005: AssetBundle session, object model and edited write-back](docs/decisions/0005-serialized-object-edit-writeback.md)

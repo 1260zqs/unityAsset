@@ -14,14 +14,18 @@ pointers and no smart pointers.
   `std::auto_ptr` or custom smart-pointer wrappers in project code.
 - Heap objects are created with `new` (or `new (std::nothrow)`) and destroyed
   with an explicit `delete` on every success and error path.
-- The C API context (`struct ua_context`) owns `ArchiveStorageReader* bundle`
-  as a raw pointer:
-  - `ua_bundle_open` creates the reader with `new`, deletes it if
-    `Initialize()` throws, and otherwise stores it in the context.
+- The C API context (`struct ua_context`) owns `AssetBundle* bundle` as a raw
+  pointer:
+  - `ua_bundle_open` creates the `AssetBundle` with `new`, deletes it if
+    `Load()` throws, and otherwise stores it in the context.
   - `ua_bundle_open`, `ua_bundle_close` and `ua_context_destroy` delete the
-    current reader and set the pointer to null.
-- Parse results, byte buffers and block caches are value objects
-  (`std::vector`, structs) with automatic storage, not heap handles.
+    current bundle and set the pointer to null.
+- `AssetBundle` owns `ArchiveStorageReader* archive_` as a raw pointer:
+  - `AssetBundle::Load` creates the reader with `new`, deletes it on failure,
+    and otherwise keeps it; the `AssetBundle` destructor deletes it.
+- Parse results, byte buffers, `SerializedFile` objects and decoded
+  `ObjectValue` trees are value objects (`std::vector`, structs) with
+  automatic storage, not heap handles.
 - Compression helpers are static methods / free functions; no polymorphic
   object with smart-pointer ownership is allocated for decompression.
 

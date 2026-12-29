@@ -2,9 +2,18 @@
 
 #include "ArchiveStorageReader.h"
 
+#include <cstdint>
 #include <filesystem>
+#include <vector>
 
 namespace unityasset {
+
+// Replacement payload for one directory node. The pointed-to buffer must stay
+// alive for the duration of the repack call.
+struct NodeOverride {
+    uint32_t nodeIndex = 0;
+    const std::vector<uint8_t>* data = nullptr;
+};
 
 // Writer layer named after ArchiveStorageCreator in
 // Runtime/VirtualFileSystem/ArchiveFileSystem. The recovered UnityFS layout
@@ -21,6 +30,12 @@ public:
     // Rebuilds the container with uncompressed blocks and uncompressed
     // blocks info. Node data and the uncompressed data stream are unchanged.
     void RepackUncompressed(const std::filesystem::path& outputPath) const;
+
+    // Rebuilds the container while replacing selected node payloads. Nodes
+    // are packed in directory order; node offsets/sizes and the block table
+    // are recomputed. Replacement buffers must outlive this call.
+    void RepackUncompressed(const std::filesystem::path& outputPath,
+                            const std::vector<NodeOverride>& overrides) const;
 
 private:
     void ReplaceOutput(const std::filesystem::path& tempPath,

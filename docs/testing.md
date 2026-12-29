@@ -7,7 +7,7 @@
 Builds Debug or Release (unless `-NoBuild`), then checks:
 
 - DLL and CLI exist in `build\x64\<Configuration>`.
-- `version` prints `UnityAssetBundle 0.2.0-dev`.
+- `version` prints `UnityAssetBundle 0.3.0-dev`.
 - `help` describes the commands.
 - `inspect` on a missing file exits 3 (I/O error).
 - `inspect` on a malformed 8-byte file exits 5 (format error).
@@ -18,104 +18,90 @@ powershell -ExecutionPolicy Bypass -File tests\smoke.ps1 -Configuration Debug
 
 ### `tests/roundtrip.ps1`
 
-Reads two real bundles from the game asset directory (read-only) and writes
-all outputs under `artifacts\roundtrip-test\` (gitignored):
+Verifies the container layer end to end on three real bundles (all outputs
+under `artifacts\roundtrip-test\`):
 
 - `battle_shoujinv.unity3d`: small LZ4HC bundle (2 nodes, 1 chunk block).
 - `m_29_attack.unity3d`: large streamed-LZMA bundle (2 nodes, one 64 MiB
   streamed block).
-- `audio_sence_dongtaicheng.unity3d`: 9-block chunked bundle mixing one
-  LZ4HC block with eight uncompressed blocks; its 1,112,480-byte resource
-  node spans all nine blocks.
+- `audio_sence_dongtaicheng.unity3d`: 9-block chunked bundle mixing LZ4HC and
+  uncompressed blocks.
 
-For each bundle the script checks:
+Checks per bundle: `inspect`, `extract`, preserved `rewrite` byte-identical
+(SHA-256), `repack` reload/extract identical nodes, in-place `rewrite` and
+`repack`, no leftover `.tmp`, source asset unchanged.
 
-1. `inspect` succeeds.
-2. `extract` succeeds and writes nodes matching the node table sizes.
-3. `rewrite` succeeds and the output SHA-256 equals the source.
-4. `repack` output can be inspected and extracted; every extracted node
-   SHA-256 equals the original extraction.
-5. In-place `rewrite` reproduces the original SHA-256.
-6. In-place `repack` and extraction produce identical nodes.
-7. No `.tmp` file is left behind.
-8. The source asset hash is unchanged (read-only guarantee).
+### `tests/object-edit.ps1`
+
+Verifies SerializedFile/TypeTree decode, field access, edits and edited
+write-back on the same corpus (outputs under `artifacts\object-edit-test\`):
+
+- **`battle_shoujinv`**
+  - `files`: version 22, 2 types, 2 objects.
+  - `objects`: `AssetBundle` (classID 142) and `AudioClip` (classID 83), both
+    `decoded=yes`.
+  - `get`: `m_Name`, `m_Container[0].first`,
+    `m_Container[0].second.preloadSize`, `AudioClip.m_Frequency`,
+    `AudioClip.m_Name`; `dump` contains expected AssetBundle fields.
+  - Chained `set` edits: `m_Name`, `m_Container[0].first`,
+    `m_Container[0].second.preloadSize` on the `AssetBundle` object
+    (`pathID=1`), each writing a new bundle and reloading it.
+  - After reload: all edited fields have new values; `AssetBundle.m_Name`
+    edit persists through later edits; `PPtr` path ID and untouched
+    `AudioClip` fields are unchanged.
+  - Resource node `.resource` is byte-identical; SerializedFile node changed.
+  - Invalid numeric edit (`m_Frequency=not-a-number`) exits 2, prints a parse
+    error and creates no output.
+- **`audio_sence_dongtaicheng`**
+  - In-place edits on a workspace copy: `AudioClip.m_Frequency` 44100 -> 48000
+    and `m_Length` 120.11243 -> 3.5; reload confirms both; bundle object name
+    unchanged; `.resource` node byte-identical.
+- **`m_29_attack`**
+  - 74 objects decoded; classes include `Sprite`, `AssetBundle`,
+    `Texture2D`; no `decoded=no`.
+  - Reads Texture2D `m_Name`, `m_Width=4096`, `m_StreamData.size=67108864`,
+    `m_StreamData.path`; reads Sprite `m_Name`.
+  - Edits `Sprite.m_Name` to a longer string; output reloads with the new
+    name, Texture2D fields unchanged, and `.resS` node (64 MiB) hash
+    unchanged.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tests\roundtrip.ps1 -Configuration Release
+powershell -ExecutionPolicy Bypass -File tests\object-edit.ps1 -Configuration Release
 ```
 
-Pass `-SourceRoot <path>` to test another corpus directory; `-NoBuild` skips
-MSBuild.
+## Results (2026-12-29)
+
+- `tests/roundtrip.ps1` passes for Debug and Release on the three bundles.
+- `tests/object-edit.ps1` passes on the three bundles.
+- **Corpus scan:** 102 bundles sampled by size across the 9,824 `.unity3d`
+  files; 6,491 objects decoded; **zero parse failures and zero undecoded
+  objects**. Classes observed: `Sprite` 4,230; `MonoBehaviour` 523;
+  `GameObject` 519; `RectTransform` 519; `CanvasRenderer` 405; `AssetBundle`
+  102; `Texture2D` 94; `MonoScript` 69; `AudioClip` 17; `Material` 4;
+  `Shader` 4; `VideoClip` 2; `TextAsset` 2; `CanvasGroup` 1.
+- Hand-checked samples: 78 objects across `battle_shoujinv`,
+  `audio_sence_dongtaicheng`, `m_29_attack` re-encode byte-for-byte with the
+  generic TypeTree encoder; all three SerializedFiles reconstruct
+  byte-for-byte from the writer layout before edits.
+- Manual malformed-input checks: truncated UnityFS bundle and corrupted LZ4HC
+  block fail with exit 5 and no partial node output.
 
 ## Temporary files and real asset inputs
 
 - Real assets: `D:\work\DDSJ_IL2CPP_NeiWang2\斗道世界_Data\StreamingAssets\res`
   is strictly read-only.
 - All generated files and temporary work stay in the workspace under
-  `artifacts/` (or `.tmp/` / `scratch/`), all ignored by Git. See ADR 0004.
+  `artifacts/` (or `.tmp/` / `scratch/`), all ignored by Git (ADR 0004).
 
-## Results against the real corpus (2026-12-29)
+## Not yet tested / future work
 
-- Header scan (read-only, first 64 bytes): 9,824 of 9,824 `.unity3d` files are
-  `UnityFS` version 8 with `unityRevision = "2022.3.74f1"` and flags `0x243`
-  (LZ4HC blocks info, combined blocks/directory, blocks info at front,
-  16-byte data alignment).
-- `battle_shoujinv.unity3d`: blocks info 91 -> 157 bytes (LZ4HC), data block
-  2,542 -> 4,848 bytes (LZ4HC); both nodes extract at exact declared sizes;
-  preserved rewrite is byte-identical; repacked nodes are byte-identical;
-  in-place rewrite/repack pass.
-- `m_29_attack.unity3d`: blocks info 85 -> 153 bytes (LZ4HC); data
-  block 14,251,142 -> 67,523,380 bytes decoded in full (flags `0x0041`, LZMA +
-  streamed); nodes of 414,516 and 67,108,864 bytes extract; preserved rewrite
-  is byte-identical; repacked nodes are byte-identical; in-place passes.
-- `audio_sence_dongtaicheng.unity3d`: 9 blocks (`uncompressed=131072` for the
-  first eight, `67656` for the last; block flags `0x0003` for block 0 and
-  `0x0000` for blocks 1–8); both nodes extract, the 1,112,480-byte node spans
-  all blocks; preserved rewrite is byte-identical; repacked/in-place nodes are
-  byte-identical.
-- A spread of 16 bundles sampled by size across the corpus all passed
-  `inspect`; observed block layouts included single LZ4HC blocks, single
-  streamed-LZMA blocks, and the 9-block mixed bundle.
-- Manual malformed-input checks (outputs under `artifacts/malformed/`): a
-  real bundle truncated to 200 bytes fails `inspect` with exit 5
-  ("data blocks ... extend past the file"); a bundle with corrupted LZ4HC
-  data fails `extract` with exit 5 ("LZ4HC decompression failed") and writes
-  no partially extracted node.
-
-## Not yet tested
-
-- Loading a repacked bundle in a Unity Editor/runtime process.
-- Bundles with blocks info at the end (`flags & 0x80`) — supported from
-  decompilation evidence, no real sample seen yet.
-- Legacy `UnityWeb` / `UnityRaw` / `UnityArchive` containers.
-- Streamed non-LZMA blocks (unsupported; Unity has no streaming LZ4
-  implementation).
-- Corrupt-input fuzzing of the C++ reader and LZMA path (safety limits and
-  bounds checks exist, dedicated fuzz tests are pending).
-
-## Future layers
-
-### SerializedFile and object tests
-
-- Parse metadata of extracted serialized-file nodes; verify type/object
-  tables and external references.
-- Generic type-tree reader tests with hand-crafted trees and real extracted
-  nodes.
-- Paired type-tree / stripped-type-tree assets once fixture generation is in
-  scope.
-
-### Oracle rule
-
-Expected values come from the source assets or from Unity itself. Do not
-generate expected results with another AssetBundle parser.
-
-### Robustness
-
-- Readers are bounds-checked; declared counts and sizes are validated before
-  allocation.
-- Corrupt input returns an error status and a useful message; it never reads
-  outside a buffer, overflows an offset, or terminates the host process.
-- Compression output size must match the declared uncompressed size before
-  the block is accepted.
-- Fuzz targets for the header, block table, directory and SerializedFile
-  metadata parsers are planned.
+- Loading an edited/repacked bundle in a Unity Editor/runtime process.
+- Compressed output after edits (currently uncompressed repack only).
+- Bundles with stripped TypeTrees (`decoded=no` path) and class schemas.
+- Array/struct structural edits, object add/remove, new object references.
+- Blocks-info hash recomputation/validation.
+- Bundles with blocks info at the end (`flags & 0x80`).
+- Corrupt-input/fuzz tests for SerializedFile metadata and TypeTree parsers
+  beyond basic bounds checks.
+- Expected values for typed asset exports and paired TypeTree/stripped
+  fixtures once those features land.

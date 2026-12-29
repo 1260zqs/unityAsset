@@ -219,25 +219,37 @@ Streamed path, `FillStreamCachedBlock` @ `0x141011c60`:
 
 ### 5.2 This implementation
 
-`ArchiveStorageCreator` has two modes:
+`ArchiveStorageCreator` has these modes:
 
 1. `WritePreserved` (`rewrite`)
    - Re-serializes the header fields and copies original header padding.
    - Copies the original stored blocks info, data blocks and all bytes between
      regions in their original order (front or end layout).
    - On all tested real bundles the result is byte-identical to the source.
-2. `RepackUncompressed` (`repack`)
+2. `RepackUncompressed(output)` (original block-preserving repack)
    - Keeps header strings, version, node table, block boundaries and node
      offsets.
    - Sets block `compressedSize = uncompressedSize` and block `flags = 0`.
-   - Sets archive flags to `(flags & ~0x3F) | 0x40` (observed output:
-     `0x00000240`).
-   - Writes uncompressed blocks info with `compressedBlocksInfoSize ==
-     uncompressedBlocksInfoSize` and compression type 0.
-   - Updates `header.size`; keeps the original 16-byte hash.
-   - Recomputes data padding for `0x200`; writes data blocks as raw bytes.
-   - On tested bundles, every extracted node is byte-identical to the source
-     extraction.
+3. `RepackUncompressed(output, overrides)` (used by `repack` and edited
+   write-back through `AssetBundle::WriteRepacked`)
+   - Packs directory nodes in directory order. A node with an override uses
+     the replacement bytes (rebuilt `SerializedFile`); other nodes use their
+     original extracted bytes.
+   - Recomputes every node offset and size; splits the resulting data stream
+     into uncompressed blocks of at most 64 MiB (`flags = 0`, stored size =
+     uncompressed size). For unedited bundles this can change block
+     boundaries, but extracted nodes stay byte-identical.
+4. All repack modes share:
+   - Archive flags become `(flags & ~0x3F) | 0x40` (observed output
+     `0x00000240`; at-end and padding bits are preserved).
+   - Blocks info is written uncompressed with
+     `compressedBlocksInfoSize == uncompressedBlocksInfoSize` and compression
+     type 0.
+   - `header.size`, blocks-info offsets and `0x200` data padding are
+     recomputed; the original 16-byte blocks-info hash is copied.
+   - On tested unedited bundles, every extracted node is byte-identical to the
+     source extraction. Edited bundles keep resource nodes byte-identical and
+     replace only rebuilt SerializedFile nodes.
 
 Both modes write `<output>.tmp` and then replace the output. If the output is
 the source file, the reader closes its input handle after the temporary file is

@@ -17,7 +17,7 @@ extern "C" {
 #define UA_API
 #endif
 
-#define UA_VERSION_STRING "0.2.0-dev"
+#define UA_VERSION_STRING "0.3.0-dev"
 
 /* Status codes returned by all fallible C API functions. */
 typedef enum ua_status {
@@ -32,16 +32,19 @@ typedef enum ua_status {
 
 /* How ua_bundle_write writes the open bundle back to disk. */
 typedef enum ua_write_mode {
-    /* Re-emit the parsed header and copy stored blocks info/data in place. */
+    /* Re-emit the parsed container header and copy stored data. Fails if any
+     * object has pending edits. */
     UA_WRITE_PRESERVE = 0,
-    /* Rebuild the container with uncompressed blocks and blocks info. */
+    /* Rebuild the container with uncompressed blocks and blocks info. If
+     * objects were edited with ua_object_set_field, affected SerializedFile
+     * nodes are rebuilt and written into the output bundle. */
     UA_WRITE_REPACK = 1
 } ua_write_mode;
 
 /*
  * Opaque session handle. A context owns the last error message and the
- * currently open ArchiveStorageReader. It is not thread-safe; use one
- * context per thread or serialize access externally.
+ * currently open AssetBundle. It is not thread-safe; use one context per
+ * thread or serialize access externally.
  */
 typedef struct ua_context ua_context;
 
@@ -82,7 +85,30 @@ typedef struct ua_node_info {
     uint32_t flags;
 } ua_node_info;
 
-/* Returns the library version, e.g. "0.2.0-dev". The string is static. */
+/* One SerializedFile node parsed from the bundle. */
+typedef struct ua_serialized_file_info {
+    const char* node_path;
+    const char* unity_version;
+    uint32_t version;
+    uint32_t type_count;
+    uint32_t object_count;
+    uint64_t data_offset;
+    uint64_t file_size;
+} ua_serialized_file_info;
+
+/* Object metadata (SerializedFile::ObjectInfo plus class/status fields). */
+typedef struct ua_object_info {
+    int64_t path_id;
+    uint32_t class_id;
+    const char* class_name;
+    uint32_t type_index;
+    uint64_t byte_start;
+    uint64_t byte_size;
+    uint32_t modified; /* 0 or 1: field edits pending on this object */
+    uint32_t decoded;  /* 0 or 1: generic TypeTree decode succeeded */
+} ua_object_info;
+
+/* Returns the library version, e.g. "0.3.0-dev". The string is static. */
 UA_API const char* ua_version(void);
 
 /* Returns a static English description of a status code. */
@@ -102,9 +128,8 @@ UA_API void ua_context_destroy(ua_context* context);
 UA_API const char* ua_context_last_error(const ua_context* context);
 
 /*
- * Opens and parses a UnityFS bundle from a UTF-8 file path. Any previously
- * open bundle in the context is closed first. Only the UnityFS container
- * signature is implemented by this version.
+ * Opens a UnityFS bundle, parses its SerializedFile nodes and decodes objects
+ * whose TypeTrees are supported. Any previously open bundle is closed first.
  */
 UA_API ua_status ua_bundle_open(ua_context* context, const char* utf8_path);
 
@@ -122,21 +147,68 @@ UA_API ua_status ua_bundle_get_node(const ua_context* context, uint32_t index,
 /*
  * Decompresses one node and writes its bytes to utf8_output_path, replacing
  * an existing file. Parent directories are not created here; the CLI does
- * that. node_index refers to ua_bundle_get_node order.
+ * that.
  */
 UA_API ua_status ua_bundle_extract_node(const ua_context* context, uint32_t node_index,
                                         const char* utf8_output_path);
 
 /*
  * Writes the open bundle back to utf8_output_path. The input file may be the
- * same path as the output; the library writes a temporary file in the output
- * directory and replaces the destination afterwards.
+ * same path as the output.
  */
 UA_API ua_status ua_bundle_write(const ua_context* context, const char* utf8_output_path,
                                  ua_write_mode mode);
 
 /* Closes the bundle owned by context, if any, and clears the last error. */
 UA_API void ua_bundle_close(ua_context* context);
+
+/* ---- SerializedFile and object access (Unity 2022.3.74f1) ---- */
+
+/* Number of SerializedFile nodes parsed from the open bundle. */
+UA_API ua_status ua_bundle_get_serialized_file_count(const ua_context* context,
+                                                     uint32_t* out_count);
+
+/* Information about one SerializedFile. Pointers are owned by the context. */
+UA_API ua_status ua_bundle_get_serialized_file(const ua_context* context, uint32_t index,
+                                               ua_serialized_file_info* out_info);
+
+/* Number of objects (SerializedFile::ObjectInfo entries) in a SerializedFile. */
+UA_API ua_status ua_serialized_file_get_object_count(const ua_context* context,
+                                                     uint32_t file_index, uint32_t* out_count);
+
+/* Object metadata by object-table index. class_name is owned by the context. */
+UA_API ua_status ua_serialized_file_get_object(const ua_context* context, uint32_t file_index,
+                                               uint32_t object_index,
+                                               ua_object_info* out_info);
+
+/*
+ * Reads a field by path, e.g. "m_Name" or "m_Container[0].first". Strings are
+ * returned as plain text; non-scalar values are returned as a compact
+ * JSON-like value. On success *out_utf8 is allocated with malloc and must be
+ * released with ua_free(). On failure *out_utf8 is set to NULL.
+ */
+UA_API ua_status ua_object_get_field(const ua_context* context, uint32_t file_index,
+                                     int64_t path_id, const char* utf8_field_path,
+                                     char** out_utf8);
+
+/*
+ * Formats the decoded object. Arrays are truncated after max_array_items.
+ * *out_utf8 must be released with ua_free().
+ */
+UA_API ua_status ua_object_dump(const ua_context* context, uint32_t file_index, int64_t path_id,
+                                uint32_t max_array_items, char** out_utf8);
+
+/*
+ * Edits a primitive or string field in place in the in-memory object value
+ * tree and marks the object modified. Call ua_bundle_write(..., UA_WRITE_REPACK)
+ * to write the edited bundle. Value parsing follows the field's TypeTree type.
+ */
+UA_API ua_status ua_object_set_field(const ua_context* context, uint32_t file_index,
+                                     int64_t path_id, const char* utf8_field_path,
+                                     const char* utf8_value);
+
+/* Releases memory returned through out_utf8 parameters. NULL is accepted. */
+UA_API void ua_free(void* memory);
 
 #ifdef __cplusplus
 }

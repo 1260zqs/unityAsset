@@ -92,10 +92,27 @@ When a finding is stable, promote the result to the relevant file under
 
 ## Initial anchor table
 
-These addresses were observed in the IDB's symbol table. The bundle-load and
-compression anchors have since been decompiled and recorded as findings
-F-001..F-007 in [the evidence log](evidence/2022.3.74f1/README.md). The
-SerializedFile and TypeTree anchors are the starting points for Milestone 2.
+These addresses were observed in the IDB's symbol table. All were decompiled
+and recorded as findings F-001..F-011 in
+[the evidence log](evidence/2022.3.74f1/README.md).
+
+Additional anchors used for the SerializedFile object model and write-back:
+
+| Role | Symbol / data | Address |
+|---|---|---|
+| SerializedFile header reader | `SerializedFile::ReadHeader` | `0x141297c60` |
+| Header info helper | `SerializedFile::GetHeaderInfoFromData` | `0x141293c00` |
+| Metadata reader (little-endian) | `SerializedFile::ReadMetadata<0>` | `0x141289e10` |
+| Serialized type reader | `SerializedFile::SerializedType::ReadType<0,0>` | `0x14128bd20` |
+| TypeTree reader | `TypeTreeIO::ReadTypeTree` | `0x14127d820` |
+| TypeTree blob reader | `TypeTreeShareableData::BlobRead` | `0x141271d70` |
+| Object payload extraction | `SerializedFile::ExtractObjectData` | `0x141292740` |
+| Whole-file update and write | `SerializedFile::UpdateObjectDataAndWrite` | `0x141299080` |
+| SerializedFile finalization | `SerializedFile::FinishWriting` | `0x141292d20` |
+| `AssetBundle` TypeTree transfer | `AssetBundle::Transfer<GenerateTypeTreeTransfer>` | `0x1416ac0d0` |
+| `AssetBundle` binary read | `AssetBundle::Transfer<StreamedBinaryRead>` | `0x1416ae3b0` |
+| Shared string table init | `CommonStringTable::StaticInitialize` | `0x140c223a0` |
+| Shared string buffer ("AABB") | 112 NUL-terminated strings, 1,209 bytes | `0x1439FB240` |
 
 | Role to confirm | Symbol (demangled) | Address |
 |---|---|---|

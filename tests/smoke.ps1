@@ -47,7 +47,7 @@ $version = & $cli version
 if ($LASTEXITCODE -ne 0) {
     throw "version command failed with exit code $LASTEXITCODE"
 }
-if ($version -ne 'UnityAssetBundle 0.2.0-dev') {
+if ($version -ne 'UnityAssetBundle 0.3.0-dev') {
     throw "Unexpected version output: $version"
 }
 
